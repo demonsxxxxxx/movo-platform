@@ -15,6 +15,11 @@ export type MessageKey = keyof typeof messages;
 export type LabelMap = Record<Locale, string>;
 
 export const messages = {
+  'enterpriseLogin.button': { 'zh-CN': '使用公司 AD 登录', 'en-US': 'Sign in with company AD' },
+  'enterpriseLogin.verifying': { 'zh-CN': '正在验证 Windows 域身份…', 'en-US': 'Verifying your Windows domain identity…' },
+  'enterpriseLogin.unavailable': { 'zh-CN': '企业登录尚未配置，请联系系统管理员。', 'en-US': 'Company sign-in is not configured. Contact your system administrator.' },
+  'enterpriseLogin.failed': { 'zh-CN': '未能登录组织后台。请确认已连接内网，并核对管理员资格。', 'en-US': 'Could not sign in to the admin console. Check your corporate network and admin eligibility.' },
+  'enterpriseLogin.recovery': { 'zh-CN': '系统管理员应急登录', 'en-US': 'System administrator recovery sign-in' },
   ...departmentImportMessages,
   ...presentationAvailabilityMessages,
   ...auditExportMessages,

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import axios from 'axios';
 import { fetchCurrentProfile, logout as logoutApi } from '@/api/auth';
+import { skipAutomaticAdSignIn } from '@/api/enterpriseLogin';
 
 export interface AdminProfile {
   name: string;
@@ -126,6 +127,7 @@ export const useAuthStore = defineStore('auth', {
       }
     },
     async logout() {
+      skipAutomaticAdSignIn();
       if (this.token) {
         try {
           await logoutApi();

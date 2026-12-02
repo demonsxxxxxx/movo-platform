@@ -1,0 +1,33 @@
+# Template for the existing 72 source-bind rollout; not needed for image builds.
+# The source root and archive must be absolute Linux host paths. Append last.
+services:
+  chat-api:
+    environment:
+      MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST: ${MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST:?set the digest of the approved Connector archive}
+    volumes:
+      - "${MOVO_PILOT_SOURCE_ROOT:?set the MOVO source root}/services/chat-api/app/api/endpoints/auth.py:/app/app/api/endpoints/auth.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/dsh_plugins.py:/app/app/api/endpoints/dsh_plugins.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/enterprise_login.py:/app/app/api/endpoints/enterprise_login.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/mcp_login_credential.py:/app/app/api/endpoints/mcp_login_credential.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/core/config.py:/app/app/core/config.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/contracts/kernel.py:/app/app/dsh_runtime/contracts/kernel.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/gateway.py:/app/app/dsh_runtime/gateway.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/plugin_ui/service.py:/app/app/dsh_runtime/plugin_ui/service.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/plugin_ui/tickets.py:/app/app/dsh_runtime/plugin_ui/tickets.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/plugin_ui/websocket.py:/app/app/dsh_runtime/plugin_ui/websocket.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/runtime_coordinator.py:/app/app/dsh_runtime/runtime_coordinator.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/main.py:/app/app/main.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/services/end_user_session.py:/app/app/services/end_user_session.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/services/mcp_login_credential.py:/app/app/services/mcp_login_credential.py:ro"
+      - "${MOVO_PILOT_CONNECTOR_ARCHIVE:?set the path to the approved Connector archive}:/opt/movo-mcp/connector.tgz:ro"
+  dsh-runtime-host:
+    volumes:
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/dsh/runtime-host/src:/app/src:ro"
+  gateway:
+    ports: !override
+      - "127.0.0.1:${MOVO_PORT:-18372}:80"
+      - "${MOVO_PILOT_LAN_IP:?set the approved pilot LAN IP}:${MOVO_PORT:-18372}:80"
+      - "127.0.0.1:${MOVO_PLUGIN_UI_PORT:?set the pilot plugin UI port}:81"
+      - "${MOVO_PILOT_LAN_IP}:${MOVO_PLUGIN_UI_PORT}:81"
+    volumes:
+      - "${MOVO_PILOT_SOURCE_ROOT}/deploy/docker/nginx.conf:/etc/nginx/templates/default.conf.template:ro"

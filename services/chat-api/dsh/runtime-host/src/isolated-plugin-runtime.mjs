@@ -115,7 +115,15 @@ export class IsolatedPluginRuntimePool {
       child.stderr.on('data', () => {})
       this.#byRuntime.set(runtime.runtimeId, entry)
       this.#byIsolation.set(body.isolationKey, entry)
+      const expiry = Number(body.mcpLogin?.expiresAt) * 1000
+      if (Number.isFinite(expiry)) {
+        entry.expiry = setTimeout(() => {
+          void this.dispose(runtime.runtimeId).catch(() => {})
+        }, Math.max(0, expiry - Date.now()))
+        entry.expiry.unref()
+      }
       child.once('exit', () => {
+        clearTimeout(entry.expiry)
         this.#byRuntime.delete(runtime.runtimeId)
         this.#byIsolation.delete(body.isolationKey)
       })
@@ -177,6 +185,7 @@ export class IsolatedPluginRuntimePool {
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
     this.#byRuntime.delete(runtimeId)
     this.#byIsolation.delete(entry.runtime.isolationKey)
+    clearTimeout(entry.expiry)
     try { await requestJson(entry.port, entry.token, 'DELETE', `/v1/runtimes/${runtimeId}${purge ? '?purge=1' : ''}`) }
     finally { entry.child.kill('SIGTERM') }
   }

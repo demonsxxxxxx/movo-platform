@@ -1,4 +1,4 @@
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -86,6 +86,15 @@ class Settings(BaseSettings):
     MONGODB_DB: str = "gragentic"
     END_USER_AUTH_TOKEN_TTL_SECONDS: int = 60 * 60 * 24 * 7
     END_USER_AUTH_SECRET: str = ""
+    MOVO_ENTERPRISE_IDENTITY_ENABLED: bool = False
+    MOVO_ENTERPRISE_MCP_POC_ENABLED: bool = False
+    MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST: str = ""
+    MOVO_ENTERPRISE_MAIN_ID: str = ""
+    MOVO_ENTERPRISE_ADMIN_IDS: str = ""
+    MOVO_ENTERPRISE_AD_LOGIN_URL: str = ""
+    COMPANY_LOGIN_JWT_SECRET: SecretStr = SecretStr("")
+    COMPANY_LOGIN_JWT_ISSUER: str = ""
+    COMPANY_LOGIN_JWT_AUDIENCE: str = ""
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     LOG_FILE_ENABLED: bool = False

@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import PasswordLoginForm from './login/PasswordLoginForm.vue'
 import InvitationRegistrationForm from './login/InvitationRegistrationForm.vue'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import DesktopLoginServerSwitch from './desktop/DesktopLoginServerSwitch.vue'
 import DesktopCompatibilityNotice from './desktop/DesktopCompatibilityNotice.vue'
 import { t } from '../composables/i18n'
 import type { UserProfile } from '../api/auth'
+import { loadEnterpriseLogin, loginWithEnterpriseAd, shouldAutomaticallySignInWithAd, type EnterpriseLoginConfig } from '../api/enterpriseLogin'
+import { capabilities } from '../platform'
 
-defineProps<{
+const props = defineProps<{
   open: boolean
+  signedIn?: boolean
   savedUsers: string[]
 }>()
 
@@ -19,6 +22,43 @@ const emit = defineEmits<{
 const initialCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('invite_code') || ''
 const registering = ref(Boolean(initialCode))
 const registeredUsername = ref('')
+const enterprise = ref<EnterpriseLoginConfig | null>(null)
+const enterprisePending = ref(false)
+const enterpriseError = ref('')
+let discovery: AbortController | undefined
+
+watch([() => props.open, () => props.signedIn], async ([open, signedIn], _, onCleanup) => {
+  if (!open) return
+  const controller = new AbortController()
+  discovery = controller
+  enterprise.value = null
+  enterpriseError.value = ''
+  enterprisePending.value = false
+  onCleanup(() => controller.abort())
+  try {
+    const config = await loadEnterpriseLogin(controller.signal)
+    if (controller.signal.aborted) return
+    enterprise.value = config
+    if (!signedIn && !capabilities.isDesktop && shouldAutomaticallySignInWithAd()) void signInWithAd()
+  } catch {
+    if (!controller.signal.aborted) enterprise.value = { enabled: false, adLoginUrl: null }
+  }
+}, { immediate: true })
+
+async function signInWithAd() {
+  const signal = discovery?.signal
+  if (!enterprise.value?.enabled || !enterprise.value.adLoginUrl || enterprisePending.value || props.signedIn || !signal || signal.aborted) return
+  enterprisePending.value = true
+  enterpriseError.value = ''
+  try {
+    const { token, profile } = await loginWithEnterpriseAd(enterprise.value.adLoginUrl, signal)
+    if (!signal.aborted && props.open && !props.signedIn && profile.username) emit('login-success', { token, username: profile.username, profile })
+  } catch {
+    if (!signal.aborted) enterpriseError.value = t('login.enterprise_failed')
+  } finally {
+    if (!signal.aborted) enterprisePending.value = false
+  }
+}
 function completeRegistration(username: string) {
   registeredUsername.value = username
   registering.value = false
@@ -36,8 +76,8 @@ function completeRegistration(username: string) {
         <div class="flex items-start gap-3">
           <img src="/movo-logo.png" alt="MOVO" class="mt-0.5 h-10 w-12 shrink-0 object-contain" />
           <div>
-            <div class="text-xl font-semibold text-slate-900">{{ registering ? t('invite.title') : t('login.title') }}</div>
-            <div class="mt-1 text-sm leading-5 text-slate-500">{{ registering ? t('invite.description') : t('login.password_desc') }}</div>
+            <div class="text-xl font-semibold text-slate-900">{{ registering && !enterprise?.enabled ? t('invite.title') : t('login.title') }}</div>
+            <div class="mt-1 text-sm leading-5 text-slate-500">{{ enterprise?.enabled ? t('login.enterprise_desc') : registering ? t('invite.description') : t('login.password_desc') }}</div>
           </div>
         </div>
         <button
@@ -52,14 +92,22 @@ function completeRegistration(username: string) {
         </button>
       </div>
 
-      <InvitationRegistrationForm v-if="registering" :initial-code="initialCode" @success="completeRegistration" />
-      <div v-else-if="registeredUsername" class="mt-5 rounded-xl bg-green-50 px-4 py-3 text-sm text-green-800">{{ t('invite.success') }}</div>
-      <PasswordLoginForm v-if="!registering"
-        class="mt-6"
-        :suggested-username="registeredUsername || savedUsers[0]"
-        @login-success="emit('login-success', $event)"
-      />
-      <button type="button" class="mt-4 text-sm text-blue-600 hover:underline" @click="registering = !registering">{{ registering ? t('invite.back_login') : t('invite.open_registration') }}</button>
+      <template v-if="enterprise?.enabled">
+        <button v-if="enterprise.adLoginUrl" type="button" class="mt-6 min-h-[44px] w-full rounded-2xl bg-slate-900 px-4 font-semibold text-white disabled:opacity-70" :disabled="enterprisePending" @click="signInWithAd">
+          {{ enterprisePending ? t('phase.verifying') : t('login.enterprise_button') }}
+        </button>
+        <p class="mt-2 text-sm" :class="enterprisePending ? 'text-slate-500' : 'text-rose-600'" role="status">{{ enterprisePending ? t('login.enterprise_verifying') : enterprise.adLoginUrl ? enterpriseError : t('login.enterprise_unavailable') }}</p>
+      </template>
+      <template v-else-if="enterprise">
+        <InvitationRegistrationForm v-if="registering" :initial-code="initialCode" @success="completeRegistration" />
+        <div v-else-if="registeredUsername" class="mt-5 rounded-xl bg-green-50 px-4 py-3 text-sm text-green-800">{{ t('invite.success') }}</div>
+        <PasswordLoginForm v-if="!registering"
+          class="mt-6"
+          :suggested-username="registeredUsername || savedUsers[0]"
+          @login-success="emit('login-success', $event)"
+        />
+        <button type="button" class="mt-4 text-sm text-blue-600 hover:underline" @click="registering = !registering">{{ registering ? t('invite.back_login') : t('invite.open_registration') }}</button>
+      </template>
       <DesktopLoginServerSwitch v-if="!registering" />
       <DesktopCompatibilityNotice v-if="!registering" inline />
     </div>

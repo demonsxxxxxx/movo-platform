@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import { logoutWithToken, type UserProfile } from '../api/auth'
+import { skipAutomaticAdSignIn } from '../api/enterpriseLogin'
 import type { SessionSummary } from '../api/sessions'
 import { capabilities, getAgentStatus, getSettings, stopAgent, updateSettings } from '../platform'
 import { clearDesktopAuthSession } from './desktop/desktopAuthSession'
@@ -58,6 +59,7 @@ export function useAuthSessionLifecycle(options: {
   }
 
   function logout(): void {
+    skipAutomaticAdSignIn()
     if (options.token.value) void logoutWithToken(options.token.value)
     clearAuthenticatedState()
   }

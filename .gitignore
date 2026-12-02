@@ -346,3 +346,6 @@ outputs/*
 /apps/user-web/pnpm-workspace.yaml
 /apps/admin-web/.askai-vite-*.config.mjs
 /apps/user-web/.askai-vite-*.config.mjs
+
+# Workspace-local development and verification artifacts.
+/.codex-tmp/

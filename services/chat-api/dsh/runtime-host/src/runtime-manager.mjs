@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises'
 import { KernelRuntime } from './kernel-runtime.mjs'
 import { normalizeModelProfile } from './model-profile.mjs'
 import { SharedOperation } from './shared-operation.mjs'
+import { createEnterpriseMcpAuth } from './enterprise-mcp-login.mjs'
 
 export class RuntimeManager {
   #runtimes = new Map()
@@ -25,17 +26,19 @@ export class RuntimeManager {
     return this.#creation.run(body.isolationKey, () => this.#create(body, options))
   }
 
-  async #create({ isolationKey, profileVersion, modelProfile }, options = {}) {
+  async #create({ isolationKey, profileVersion, modelProfile, mcpLogin }, options = {}) {
     if (this.#isolationOwners.has(isolationKey)) {
       throw new Error(`isolation key already has a runtime: ${isolationKey}`)
     }
     const runtimeId = randomUUID()
+    const profile = normalizeModelProfile(modelProfile, profileVersion)
     const runtime = new KernelRuntime({
       runtimeId,
       isolationKey,
       profileVersion,
       storageRoot: this.storageRoot,
-      modelProfile: normalizeModelProfile(modelProfile, profileVersion),
+      modelProfile: profile,
+      enterpriseAuth: createEnterpriseMcpAuth(mcpLogin, { isolationKey, profile }),
       invokeDeferredTool: options.invokeDeferredTool,
     })
     await runtime.start()

@@ -7,4 +7,7 @@ export function apply(ctx) {
     openBrowser: false,
     trustedHosts: [],
   })
+  // Older bundles use this service to mount their own HTTP routes. MOVO's
+  // dedicated plugin origin still mediates browser access to those routes.
+  ctx.provide('webRuntime', Object.freeze({ trustedHosts: Object.freeze([]) }))
 }

@@ -1,0 +1,26 @@
+# DSH MCP Connector changes for the MOVO pilot
+
+The 72 pilot uses Connector **1.0.6**. Start with the approved 1.0.6 archive,
+set the `mcp-connector` entry's `config.gatewayUrl` in `cordis.patch.yml` to
+the pilot MCP Gateway, and repack it without changing the package layout.
+Register the resulting archive in MOVO and set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST`
+to the digest of that exact archive. See [the pilot guide](../ENTERPRISE_IDENTITY_PILOT.md)
+for the 72 Gateway address, upgrade checks, and rollback.
+
+`dsh-mcp-connector-1.0.4-movo.patch` preserves the earlier Connector-side
+credential-reference change and its regression test. Its baseline is Connector
+1.0.4 under `AI应用/DSH-Plugin/dsh-mcp-connector-main` in the AI monorepo at
+`f9264ba1ac39a4b595e381552723f95b7d377703`. From the AI monorepo root, use
+the absolute path to the patch:
+
+```sh
+PLUGIN_DIR='AI应用/DSH-Plugin/dsh-mcp-connector-main'
+git apply --check --directory="$PLUGIN_DIR" "$PATCH_PATH"
+git apply --directory="$PLUGIN_DIR" "$PATCH_PATH"
+node --test "$PLUGIN_DIR/test/enterprise-gateway.test.mjs"
+```
+
+Do not apply the 1.0.4 patch to 1.0.6. Version 1.0.6 keeps the JWT in memory
+and uses `server_list` to discover Gateway services. Keep plugin archives and
+site credentials outside Git. The included MIT license covers the Connector
+patch; MOVO retains its own license and notices at the repository root.

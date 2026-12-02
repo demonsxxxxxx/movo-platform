@@ -23,6 +23,9 @@ from app.product.execution_access import execution_is_allowed
 from app.dsh_runtime.application import dsh_runtime_application
 from app.dsh_runtime.plugin_ui.public_origin import plugin_ui_public_origin
 from app.dsh_runtime.plugin_ui.session_navigation import resolve_conversation
+from app.services.end_user_session import resolve_session_user
+from app.services.mcp_login_credential import mcp_login_enabled
+from app.core.config import get_settings
 
 
 router = APIRouter(prefix="/dsh-plugins", tags=["dsh-plugins"])
@@ -164,9 +167,12 @@ async def launch_plugin_ui(
     conversation_id = payload.get("conversationId") if isinstance(payload, dict) else None
     if conversation_id is not None and (not isinstance(conversation_id, str) or len(conversation_id) > 128):
         raise HTTPException(status_code=400, detail="plugin_ui_session_invalid")
+    session = None
+    if mcp_login_enabled(get_settings()):
+        session = (await resolve_session_user(request.headers.get("authorization")))["session"]
     ticket, kernel_session_id = await dsh_runtime_application.require_plugin_ui().launch(
         tenant_id=principal.main_id, user_id=principal.user_id, plugin_id=plugin_id,
-        conversation_id=conversation_id,
+        conversation_id=conversation_id, **({"login_session": session} if session is not None else {}),
     )
     return _result({"url": f"{plugin_ui_public_origin(request)}/launch?ticket={ticket}",
                     "kernelSessionId": kernel_session_id})

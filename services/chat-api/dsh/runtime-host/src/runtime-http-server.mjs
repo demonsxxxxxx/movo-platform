@@ -134,6 +134,9 @@ export class RuntimeHttpServer {
     }
     if (request.method === 'POST' && parts.join('/') === 'v1/runtimes') {
       const body = await readJson(request)
+      if (body.mcpLogin !== undefined && this.#isolated instanceof ContainerPluginRuntimePool) {
+        throw new Error('Connector login POC is only available in the isolated subprocess Runtime')
+      }
       body.modelProfile = await this.#pluginArchives.prepareProfile(body.modelProfile)
       const needsPersonalRuntime = requiresIsolatedRuntime(body.modelProfile)
       const runtime = needsPersonalRuntime && process.env.MOVO_DSH_PLUGIN_CHILD !== '1'

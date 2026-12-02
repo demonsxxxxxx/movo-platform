@@ -207,6 +207,15 @@ async def login(payload: LoginRequest, request: Request) -> dict[str, object]:
     requested_main_id = payload.mainId.strip()
     username = payload.username.strip()
 
+    if settings.enterprise_identity_enabled:
+        main_id = settings.enterprise_main_id
+        if not main_id or main_id == "default" or (requested_main_id and requested_main_id != main_id):
+            raise HTTPException(403, "enterprise_login_required")
+        user = await find_account_by_username(username, main_id)
+        if not user or user.get("group_code") != "system_admin" or user.get("status") != "active" or not _password_matches(user, payload.password):
+            raise HTTPException(403, "enterprise_login_required")
+        return await _issue_login_response(user, main_id, request)
+
     if requested_main_id:
         main_id = requested_main_id
         user = await find_account_by_username(username, main_id)
@@ -253,6 +262,8 @@ async def login(payload: LoginRequest, request: Request) -> dict[str, object]:
 
 @router.post("/login/select-tenant")
 async def select_tenant(payload: SelectTenantRequest, request: Request) -> dict[str, object]:
+    if settings.enterprise_identity_enabled:
+        raise HTTPException(403, "enterprise_login_required")
     db = get_db()
     now = _now()
     challenge = await db[LOGIN_CHALLENGE_COLLECTION].find_one(

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from app.core.config import get_settings
 from app.core.db import get_db
 
 MIGRATION_COLLECTION = "position_role_migrations"
@@ -78,13 +79,15 @@ class MongoEmployeePolicyResolver:
             "$or": [{"expires_at": None}, {"expires_at": {"$exists": False}}, {"expires_at": {"$gt": now}}],
         }).sort("created_at", 1).to_list(length=100)
         migration = await db[MIGRATION_COLLECTION].find_one({"main_id": tenant_id}, {"status": 1})
+        settings = get_settings()
+        enterprise_default_deny = settings.MOVO_ENTERPRISE_IDENTITY_ENABLED and tenant_id == settings.MOVO_ENTERPRISE_MAIN_ID
         return build_effective_policy(
             tenant_id,
             user_id,
             roles,
             overrides,
             role_ids,
-            migration_completed=str((migration or {}).get("status") or "pending") == "complete",
+            migration_completed=enterprise_default_deny or str((migration or {}).get("status") or "pending") == "complete",
         )
 
 

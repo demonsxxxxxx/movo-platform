@@ -10,7 +10,25 @@
       </div>
 
       <n-card class="login-card" :bordered="false">
-        <n-form label-placement="top" @submit.prevent="handleLogin">
+        <div v-if="enterprise?.enabled">
+          <n-button v-if="enterprise.adLoginUrl" block type="primary" size="large" attr-type="button" :loading="adLoading" :disabled="adLoading" @click="handleAdLogin">
+            {{ t('enterpriseLogin.button') }}
+          </n-button>
+          <p role="status">{{ adLoading ? t('enterpriseLogin.verifying') : enterprise.adLoginUrl ? adError : t('enterpriseLogin.unavailable') }}</p>
+          <details>
+            <summary>{{ t('enterpriseLogin.recovery') }}</summary>
+            <n-form label-placement="top" @submit.prevent="handleLogin">
+              <n-form-item :label="t('legacy.username_email')">
+                <n-input v-model:value="form.username" :input-props="{ autocomplete: 'username' }" />
+              </n-form-item>
+              <n-form-item :label="t('legacy.password')">
+                <n-input v-model:value="form.password" type="password" :input-props="{ autocomplete: 'current-password' }" />
+              </n-form-item>
+              <n-button block size="large" :loading="loading" attr-type="submit">{{ t('legacy.sign_in_3481b81') }}</n-button>
+            </n-form>
+          </details>
+        </div>
+        <n-form v-else-if="enterprise" label-placement="top" @submit.prevent="handleLogin">
           <n-form-item :label="t('legacy.username_email')">
             <n-input v-model:value="form.username" :placeholder="t('legacy.please_enter_your_username')" @keydown.enter.prevent="handleLogin" />
           </n-form-item>
@@ -61,10 +79,11 @@
 
 <script setup lang="ts">
 import { deploymentErrorMessage } from '@/api/deploymentError';
-import { reactive, ref } from 'vue';
+import { onMounted, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { login, selectTenantLogin, type TenantCandidate } from '@/api/auth';
+import { loadEnterpriseLogin, loginWithEnterpriseAd, shouldAutomaticallySignInWithAd } from '@/api/enterpriseLogin';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/composables/i18n';
 import movoLogo from '@/assets/images/movo-logo.png';
@@ -73,6 +92,10 @@ const router = useRouter();
 const message = useMessage();
 const authStore = useAuthStore();
 const loading = ref(false);
+const adLoading = ref(false);
+const adError = ref('');
+const enterprise = ref<Awaited<ReturnType<typeof loadEnterpriseLogin>> | null>(null);
+const discovery = new AbortController();
 const tenantModalVisible = ref(false);
 const selectingTenant = ref(false);
 const challengeToken = ref('');
@@ -82,7 +105,32 @@ const form = reactive({
   password: '',
 });
 
+onMounted(async () => {
+  const config = await loadEnterpriseLogin(discovery.signal).catch(() => ({ enabled: false, adLoginUrl: null }));
+  if (discovery.signal.aborted) return;
+  enterprise.value = config;
+  if (shouldAutomaticallySignInWithAd()) void handleAdLogin();
+});
+onBeforeUnmount(() => discovery.abort());
+
+async function handleAdLogin() {
+  if (!enterprise.value?.enabled || !enterprise.value.adLoginUrl || adLoading.value || loading.value || authStore.isAuthenticated || discovery.signal.aborted) return;
+  adLoading.value = true;
+  adError.value = '';
+  try {
+    const result = await loginWithEnterpriseAd(enterprise.value.adLoginUrl, discovery.signal);
+    if (discovery.signal.aborted || authStore.isAuthenticated) return;
+    authStore.login(result);
+    await router.push('/dashboard');
+  } catch {
+    if (!discovery.signal.aborted) adError.value = t('enterpriseLogin.failed');
+  } finally {
+    if (!discovery.signal.aborted) adLoading.value = false;
+  }
+}
+
 async function handleLogin() {
+  if (loading.value || adLoading.value) return;
   loading.value = true;
   try {
     const result = await login(form);
@@ -96,7 +144,6 @@ async function handleLogin() {
     message.success(t('legacy.logged_in_successfully'));
     router.push('/dashboard');
   } catch (error) {
-    console.error(error);
     message.error(deploymentErrorMessage(error, t('legacy.login_failed_please_check_username_password_or_if_the')));
   } finally {
     loading.value = false;

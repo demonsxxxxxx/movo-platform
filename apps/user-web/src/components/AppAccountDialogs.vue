@@ -31,6 +31,7 @@ const emit = defineEmits<{
   <component
     :is="loginModal"
     :open="loginOpen"
+    :signed-in="Boolean(token)"
     :saved-users="savedUsers"
     @close="emit('close-login')"
     @login-success="emit('login-success', $event)"

@@ -42,6 +42,7 @@ class CreateRuntimeRequest(ContractModel):
     tenant_id: NonEmptyId = Field(min_length=1, max_length=256)
     profile_version: NonEmptyId = Field(min_length=1, max_length=256)
     isolation_key: NonEmptyId = Field(min_length=1, max_length=512)
+    mcp_login: dict[str, str] | None = Field(default=None, repr=False, exclude=True)
 
 
 class RuntimeHandle(ContractModel):

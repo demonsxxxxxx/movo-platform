@@ -25,6 +25,7 @@ from app.utils.uploads import read_upload_with_limit
 from app.governance.position_policy import MongoEmployeePolicyResolver
 from app.services.end_user_tenant_access import load_tenant_candidates, resolve_space_type
 from app.services.end_user_session import resolve_session_user as _resolve_session_user
+from app.services.enterprise_identity import ADMIN_GROUP
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -134,6 +135,12 @@ def _profile_from_user(
 
 async def _profile_with_policy(user: dict[str, Any], main_id: str, available_tenants: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     tenant = (await load_tenant_candidates(get_db(), [user]))[0]
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        account = await get_db().admin_accounts.find_one({
+            "main_id": main_id, "username": user.get("login_name"), "group_code": ADMIN_GROUP,
+            "enterprise_user_id": str(user["_id"]), "status": "active",
+        }, {"_id": 1})
+        tenant["canAccessAdmin"] = bool(account)
     normalized_tenants = [
         tenant if resolve_main_id(item.get("mainId")) == resolve_main_id(main_id) else {**item, "canAccessAdmin": bool(item.get("canAccessAdmin"))}
         for item in list(available_tenants or [])
@@ -231,12 +238,22 @@ async def _find_verified_users(username: str, password: str, preferred_main_id: 
     return matched
 
 
-async def _create_session(user_doc: dict[str, Any], available_tenants: list[dict[str, Any]]) -> dict[str, Any]:
+async def _create_session(
+    user_doc: dict[str, Any], available_tenants: list[dict[str, Any]], *,
+    enterprise_claim: dict[str, str] | None = None, max_age: int | None = None,
+    company_jwt: str | None = None,
+) -> dict[str, Any]:
     db = get_db()
     settings = get_settings()
     ttl_seconds = max(300, int(settings.END_USER_AUTH_TOKEN_TTL_SECONDS))
+    if max_age is not None:
+        ttl_seconds = min(ttl_seconds, max_age)
     now = _now()
     token_id = secrets.token_urlsafe(24)
+    if company_jwt is not None:
+        from app.services.mcp_login_credential import seal_company_jwt
+
+        enterprise_claim = {**(enterprise_claim or {}), "mcp_company_credential": seal_company_jwt(settings, token_id, company_jwt)}
     token = build_session_token(settings.END_USER_AUTH_SECRET, token_id)
     expires_at = now + timedelta(seconds=ttl_seconds)
     main_id = resolve_main_id(user_doc.get("main_id"))
@@ -252,6 +269,7 @@ async def _create_session(user_doc: dict[str, Any], available_tenants: list[dict
             "updated_at": now,
             "last_seen_at": now,
             "expires_at": expires_at,
+            **(enterprise_claim or {}),
         }
     )
     await db[USER_COLLECTION].update_one(
@@ -286,6 +304,8 @@ async def _create_login_challenge(username: str, candidates: list[dict[str, Any]
 
 @router.post("/auth/login", response_model=ApiResponse)
 async def login(payload: LoginRequest, accept_language: str | None = Header(default=None)) -> ApiResponse:
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        raise HTTPException(status_code=403, detail="enterprise_login_required")
     db = get_db()
     setup_state = await db["system_bootstrap"].find_one({"_id": "singleton"}, {"completed": 1})
     if not setup_state or not bool(setup_state.get("completed")):
@@ -328,6 +348,8 @@ async def login(payload: LoginRequest, accept_language: str | None = Header(defa
 
 @router.post("/auth/login/select-tenant", response_model=ApiResponse)
 async def select_tenant_login(payload: SelectTenantRequest, accept_language: str | None = Header(default=None)) -> ApiResponse:
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        raise HTTPException(status_code=403, detail="enterprise_login_required")
     db = get_db()
     now = _now()
     challenge = await db[LOGIN_CHALLENGE_COLLECTION].find_one(
@@ -379,6 +401,15 @@ async def switch_tenant(
     db = get_db()
     available_tenants = list(session_doc.get("available_tenants") or [])
     target_main_id = resolve_main_id(payload.mainId)
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        # This pilot is scoped to one tenant. Reuse the existing session even
+        # when the client requests its current tenant before opening admin.
+        if target_main_id != resolved["main_id"]:
+            raise HTTPException(status_code=403, detail="enterprise_tenant_required")
+        return ApiResponse(code=0, data={
+            "token": _extract_token(authorization),
+            "profile": await _profile_with_policy(resolved["user"], target_main_id),
+        })
     if not _is_valid_tenant_main_id(target_main_id):
         return ApiResponse(code=1, message=localized_auth_message("组织ID无效", accept_language))
     target = next((item for item in available_tenants if resolve_main_id(item.get("mainId")) == target_main_id), None)
@@ -408,7 +439,11 @@ async def me(authorization: str | None = Header(default=None)) -> ApiResponse:
     resolved = await _resolve_session_user(authorization)
     stale_tenants = list(resolved["session"].get("available_tenants") or [])
     user = await _backfill_missing_avatar(resolved["user"], stale_tenants)
-    available_tenants = await _load_available_tenants(str(user.get("login_name") or ""))
+    available_tenants = (
+        await load_tenant_candidates(get_db(), [user])
+        if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED
+        else await _load_available_tenants(str(user.get("login_name") or ""))
+    )
     await get_db()[USER_SESSION_COLLECTION].update_one(
         {"_id": resolved["session"]["_id"]},
         {"$set": {"available_tenants": available_tenants, "updated_at": _now()}},
@@ -423,6 +458,8 @@ async def update_profile(
     accept_language: str | None = Header(default=None),
 ) -> ApiResponse:
     resolved = await _resolve_session_user(authorization)
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        raise HTTPException(403, "enterprise_directory_read_only")
     current_user = resolved["user"]
     name = payload.name.strip()
     if not name:
@@ -522,10 +559,17 @@ async def logout(authorization: str | None = Header(default=None)) -> ApiRespons
     token = _extract_token(authorization)
     token_id = parse_and_verify_session_token(settings.END_USER_AUTH_SECRET, token)
     if token_id:
-        await db[USER_SESSION_COLLECTION].update_one(
-            {"token_id": token_id},
-            {"$set": {"status": "revoked", "updated_at": _now()}},
-        )
+        from app.services.mcp_login_credential import mcp_login_enabled, fixture_poc_enabled
+
+        update = {"$set": {"status": "revoked", "updated_at": _now()}, "$unset": {"mcp_company_credential": ""}}
+        if mcp_login_enabled(settings) and not fixture_poc_enabled(settings):
+            session = await db[USER_SESSION_COLLECTION].find_one_and_update({"token_id": token_id}, update)
+            if session and session.get("mcp_runtime_ids"):
+                from app.dsh_runtime.application import dsh_runtime_application
+
+                await dsh_runtime_application.require_plugin_ui().dispose_login_runtimes(session["mcp_runtime_ids"])
+        else:
+            await db[USER_SESSION_COLLECTION].update_one({"token_id": token_id}, update)
     return ApiResponse(code=0, data={"success": True})
 
 
@@ -667,6 +711,10 @@ async def admin_sso(
     Create an admin access token for an authenticated user and authorize it in
     admin_sessions so the admin console can complete SSO without a password.
     """
+    if get_settings().MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        # The enterprise admin page authenticates directly; never send an
+        # enterprise admin bearer token in the existing URL handoff.
+        raise HTTPException(status_code=403, detail="enterprise_admin_login_required")
     resolved = await _resolve_session_user(authorization)
     current_user = resolved["user"]
     main_id = resolved["main_id"]
@@ -680,7 +728,7 @@ async def admin_sso(
 
     # 1. Admin and user accounts are separate; SSO only verifies existing admin accounts.
     admin_account = await db[ADMIN_ACCOUNT_COLLECTION].find_one({"username": username, "main_id": main_id})
-    if not admin_account or admin_account.get("status") != "active" or admin_account.get("group_code") == "member":
+    if not admin_account or admin_account.get("status") != "active" or admin_account.get("group_code") == "member" or admin_account.get("enterprise_user_id"):
         return ApiResponse(code=1, message=localized_auth_message("您没有访问管理后台的权限", accept_language))
 
     # 2. Generate a JWT token.

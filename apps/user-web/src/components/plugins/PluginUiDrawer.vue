@@ -20,6 +20,10 @@ const pluginFrame = ref<HTMLIFrameElement | null>(null)
 function onPluginMessage(event: MessageEvent) {
   if (!props.show || !props.url || event.source !== pluginFrame.value?.contentWindow) return
   if (event.origin !== new URL(props.url).origin) return
+  if (event.data?.type === 'movo:plugin-close') {
+    emit('update:show', false)
+    return
+  }
   if (event.data?.type !== 'movo:plugin-open-session') return
   const sessionId = event.data.sessionId
   if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || /[\u0000-\u001f\u007f]/.test(sessionId)) return

@@ -6,6 +6,7 @@ import {
 } from '../platform'
 import { t } from './i18n'
 import { buildAdminSsoUrl } from '../utils/adminUrl'
+import { loadEnterpriseLogin } from '../api/enterpriseLogin'
 
 type Options = {
   authToken: Ref<string>
@@ -38,18 +39,22 @@ export function useAdminConsoleLaunch(options: Options) {
     const adminWindow = capabilities.embeddedBrowser ? null : window.open('', '_blank')
     options.adminSsoStarting.value = true
     try {
-      const token = await options.switchToTenant(mainId)
-      if (!token) {
-        adminWindow?.close()
-        return
+      let adminUrl = buildAdminSsoUrl()
+      const enterprise = await loadEnterpriseLogin().catch(() => null)
+      if (!enterprise?.enabled) {
+        const token = await options.switchToTenant(mainId)
+        if (!token) {
+          adminWindow?.close()
+          return
+        }
+        const result = await getAdminSSOToken(token)
+        if (!result.ok || !result.ssoToken) {
+          adminWindow?.close()
+          window.alert(result.message || t('api.auth.auth_failed'))
+          return
+        }
+        adminUrl = buildAdminSsoUrl(result.ssoToken)
       }
-      const result = await getAdminSSOToken(token)
-      if (!result.ok || !result.ssoToken) {
-        adminWindow?.close()
-        window.alert(result.message || t('api.auth.auth_failed'))
-        return
-      }
-      const adminUrl = buildAdminSsoUrl(result.ssoToken)
       if (capabilities.embeddedBrowser) {
         if (options.activeChatKey.value) options.navigateToChat()
         else options.startLocalSession()

@@ -16,9 +16,7 @@ async def proxy_plugin_stream(service, grant, browser: WebSocket) -> None:
         await service._authorized_plugin(grant.tenant_id, grant.user_id,
                                          grant.plugin_id, grant.plugin_version,
                                          require_surface=False)
-        runtime = await service._coordinator.ensure_runtime(
-            tenant_id=grant.tenant_id, profile_version=grant.profile_version,
-        )
+        runtime = await service.runtime_for_ticket(grant)
     except HTTPException:
         await browser.close(code=1008)
         return

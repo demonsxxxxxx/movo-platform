@@ -48,7 +48,7 @@ def test_plugin_ui_stream_relays_messages():
 
             service = SimpleNamespace(
                 _authorized_plugin=authorize,
-                _coordinator=SimpleNamespace(ensure_runtime=runtime),
+                runtime_for_ticket=runtime,
                 _runtime_host_url=f"http://127.0.0.1:{port}",
                 _host_headers=lambda: {},
             )

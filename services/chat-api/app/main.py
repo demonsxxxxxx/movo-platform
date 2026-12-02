@@ -123,6 +123,7 @@ async def request_logging_middleware(request, call_next):
         reset_request_context(previous_context)
 
 from app.api.endpoints import (
+    mcp_login_credential,
     auth,
     context_usage,
     image_edits,
@@ -136,6 +137,7 @@ from app.api.endpoints import (
     dsh_plugin_archives,
     dsh_skill_bundles,
     debug,
+    enterprise_login,
     documents,
     dsh_model_gateway,
     dsh_tool_gateway,
@@ -175,6 +177,7 @@ app.include_router(desktop_release.router, prefix="/api")
 app.include_router(user_questions.router, prefix="/api")
 app.include_router(desktop_question_answers.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
+app.include_router(enterprise_login.router, prefix="/api")
 app.include_router(debug.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 from app.api.endpoints import knowledge_references
@@ -211,6 +214,7 @@ app.include_router(shortcuts.router, prefix="/api")
 app.include_router(browser_ws_endpoint.router, prefix="/api")
 app.include_router(dsh_model_gateway.router)
 app.include_router(dsh_tool_gateway.internal_router)
+app.include_router(mcp_login_credential.router)
 app.include_router(sandbox_audit_internal.router)
 app.include_router(dsh_skill_bundles.router)
 app.include_router(dsh_tool_gateway.public_router, prefix="/api")
@@ -270,6 +274,7 @@ async def _ensure_end_user_login_name_index(db) -> None:
 @app.on_event("startup")
 async def startup_event() -> None:
     global _receipt_gc_task, _skill_environment_task, _plugin_compatibility_task, _task_cleanup_task
+    settings = get_settings()
     init_db()
     db = get_db()
     await db.sandbox_task_audits.create_index("cleanup_pending")
@@ -366,6 +371,10 @@ async def startup_event() -> None:
     await db.token_usage_logs.create_index([("user_request_id", 1), ("created_at", -1)])
     await db.token_usage_logs.create_index("request_id", unique=True)
     await _ensure_end_user_login_name_index(db)
+    if settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        from app.services.enterprise_identity import ensure_ad_binding_index
+
+        await ensure_ad_binding_index(db)
     await db.end_user_sessions.create_index([("token_id", 1)], unique=True)
     await db.end_user_sessions.create_index([("main_id", 1), ("user_id", 1), ("status", 1), ("expires_at", -1)])
     await db.end_user_sessions.create_index([("expires_at", 1)], expireAfterSeconds=0)
@@ -398,7 +407,6 @@ async def startup_event() -> None:
     _plugin_compatibility_task = asyncio.create_task(monitor_plugin_compatibility())
     from app.execution_isolation.task_cleanup_monitor import monitor_task_cleanups
     _task_cleanup_task = asyncio.create_task(monitor_task_cleanups())
-    settings = get_settings()
     logger.info(
         "application startup complete",
         extra={

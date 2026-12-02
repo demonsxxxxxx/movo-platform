@@ -87,9 +87,13 @@ class DshAgentKernelGateway(AgentKernelContract):
             )
             payload["modelProfile"] = model_profile
             model_instance_id = self._optional_text(model_profile, "modelInstanceId")
+        if request.mcp_login is not None:
+            payload["mcpLogin"] = request.mcp_login
         try:
             response = await self._transport.request("POST", "/v1/runtimes", json=payload)
         except DshTransportError as failure:
+            if request.mcp_login is not None:
+                raise
             recovered = await profile_without_unavailable_plugins(self._transport, payload, failure)
             response = await self._transport.request("POST", "/v1/runtimes", json=recovered)
             original_plugins = payload.get("modelProfile", {}).get("plugins") or []

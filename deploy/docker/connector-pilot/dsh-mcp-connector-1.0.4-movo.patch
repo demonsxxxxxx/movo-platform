@@ -1,0 +1,78 @@
+diff --git a/lib/index.js b/lib/index.js
+index b3ffb11..f7c3450 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -466,9 +466,14 @@ export async function apply(ctx, config) {
+   }
+ 
+   function provisionRecord(record, options = {}) {
++    const runtimeCredentialRef = record.connectorId === ENTERPRISE_CONNECTOR_ID ? initialEnterpriseAuth?.credentialRef : undefined;
++    if (runtimeCredentialRef && record.url !== new URL('/', config.gatewayUrl).href) {
++      throw new Error('Enterprise connection URL does not match the configured Gateway');
++    }
+     return provision(ctx, config, record, grantMap(), {
+       ...options,
+       credentials: credentialsForRecord(record),
++      runtimeCredentialRef,
+       logging,
+     });
+   }
+diff --git a/lib/mcp-provision.js b/lib/mcp-provision.js
+index b01a07e..a2d98ab 100644
+--- a/lib/mcp-provision.js
++++ b/lib/mcp-provision.js
+@@ -83,10 +83,16 @@ export async function provision(ctx, config, record, grants, {
+   credentials = ctx.credentials,
+   logging,
+   runtimeOptions = config.__mcpRuntime,
++  runtimeCredentialRef,
+ } = {}) {
+   const id = entryIdFor(config, record);
++  const useTemplate = record.transport === 'streamable-http' && record.auth?.mode === 'bearer'
++    && record.connectorId === 'enterprise-gateway' && record.serverKey === 'gateway'
++    && runtimeCredentialRef === 'MOVO_ENTERPRISE_MCP_JWT';
++  if (runtimeCredentialRef && !useTemplate) throw new Error('Invalid managed enterprise connection');
+   const resolvedHeaders = record.transport === 'streamable-http'
+-    ? await resolveAuthHeaders(record, grants, credentials)
++    ? (useTemplate ? { Authorization: 'Bearer ${credential:MOVO_ENTERPRISE_MCP_JWT}' }
++      : await resolveAuthHeaders(record, grants, credentials))
+     : undefined;
+   const disabled = record.enabled === false;
+   logging?.write('info', record.serverName, `provision start transport=${record.transport} disabled=${disabled}`);
+@@ -96,6 +102,7 @@ export async function provision(ctx, config, record, grants, {
+       ...runtimeOptions,
+       registry: config.npmRegistry ?? DEFAULT_NPM_REGISTRY,
+     });
++    if (useTemplate) rawEntry.expandTemplates = true;
+     const entryConfig = logging ? logging.prepareEntry(rawEntry) : rawEntry;
+     if (hasEntry(ctx, id)) {
+       const existing = ctx.loader.resolve(id);
+diff --git a/test/enterprise-gateway.test.mjs b/test/enterprise-gateway.test.mjs
+index 11e5b47..3f1c8b6 100644
+--- a/test/enterprise-gateway.test.mjs
++++ b/test/enterprise-gateway.test.mjs
+@@ -17,6 +17,24 @@ import { provision, resolveAuthHeaders } from '../lib/mcp-provision.js';
+ import { normalizeConnectionRecord } from '../lib/schema.js';
+ import { publicToolName, createHostGovernanceController } from '../lib/governance.js';
+ 
++test('MOVO managed connection stores only the runtime credential reference', async () => {
++  const record = buildEnterpriseGatewayRecord({ gatewayUrl: 'http://10.56.1.72:5200' });
++  const created = [];
++  const ctx = { loader: {
++    resolve() { throw new Error('not installed'); },
++    async create(entry) { created.push(entry); },
++  } };
++  const options = {
++    runtimeCredentialRef: 'MOVO_ENTERPRISE_MCP_JWT',
++    credentials: { resolve() { assert.fail('Loader config must never resolve the JWT'); } },
++  };
++  await provision(ctx, { entryPrefix: 'mcp' }, record, new Map(), options);
++  assert.equal(created[0].config.expandTemplates, true);
++  assert.deepEqual(created[0].config.headers, { Authorization: 'Bearer ${credential:MOVO_ENTERPRISE_MCP_JWT}' });
++  await assert.rejects(provision(ctx, { entryPrefix: 'mcp' }, { ...record, serverKey: 'other' }, new Map(), options),
++    /Invalid managed enterprise connection/);
++});
++
+ test('基础 Gateway 总开关不能推断具体 MCP 已安装或已启用', () => {
+   const record = buildEnterpriseGatewayRecord({ gatewayUrl: 'http://10.56.1.72:5200' });
+   assert.equal(enterpriseServerEnabled(record, 'A'), false);

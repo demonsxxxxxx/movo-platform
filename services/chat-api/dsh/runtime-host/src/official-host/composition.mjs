@@ -25,13 +25,15 @@ const ASKAI_PRESET_ROOT = resolve(RUNTIME_HOST_ROOT, 'config', 'agent-presets')
 export class OfficialDshHostComposition {
   #ctx
   #inventory
+  #enterpriseAuth
 
-  constructor({ storageRoot, durableStorageRoot, webSearchProvider, plugins = [], pluginModelName }) {
+  constructor({ storageRoot, durableStorageRoot, webSearchProvider, plugins = [], pluginModelName, enterpriseAuth }) {
     this.storageRoot = resolve(storageRoot)
     this.durableStorageRoot = durableStorageRoot
     this.webSearchProvider = webSearchProvider
     this.plugins = plugins
     this.pluginModelName = pluginModelName
+    this.#enterpriseAuth = enterpriseAuth
   }
 
   async start() {
@@ -102,7 +104,14 @@ export class OfficialDshHostComposition {
       },
     })
     const clientPatches = this.plugins.length === 0 ? [] : pluginClientShellPatches(webAppPatches)
-    const overlays = [...resolvePresetModules([...presetIsolation.patches, ...clientPatches, ...askaiOverlay], installation)]
+    const credentialPatch = this.#enterpriseAuth?.credentialRef ? [
+      { id: 'credentials', disabled: true },
+      { insert: [{
+        id: 'movo-enterprise-mcp-credentials', name: new URL('./enterprise-mcp-credentials.mjs', import.meta.url).href,
+        config: { dshHome: resolve(this.storageRoot, 'dsh-home'), watch: false },
+      }] },
+    ] : []
+    const overlays = [...resolvePresetModules([...presetIsolation.patches, ...clientPatches, ...askaiOverlay, ...credentialPatch], installation)]
     const managedProfile = await prepareManagedProfile({
       appBoot, installation, moduleHome, overlays,
     })
@@ -113,6 +122,7 @@ export class OfficialDshHostComposition {
       managedProfile.patches,
       async ctx => {
         ctx.provide('profileContext', managedProfile.context)
+        if (this.#enterpriseAuth) ctx.provide('enterpriseAuth', this.#enterpriseAuth)
         await ctx.plugin(appBoot.PluginPackages, { resolution: managedProfile.resolution })
       },
       undefined,

@@ -11,9 +11,12 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 import httpx
 
+from app.core.config import get_settings
+from app.dsh_runtime.errors import DshRuntimeError
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.dsh_runtime.profile.service import RuntimeProfilePublisher
 from app.dsh_runtime.runtime_coordinator import RuntimeCoordinator
+from app.services.mcp_login_credential import approved_connector, fixture_poc_enabled, issue_runtime_credential
 from .backfill import backfill_browser_capabilities
 from .tickets import PluginUiTicket, PluginUiTickets
 from .surface import has_standalone_surface
@@ -57,7 +60,7 @@ class PluginUiService:
         return plugin
 
     async def launch(self, *, tenant_id: str, user_id: str, plugin_id: str,
-                     conversation_id: str | None = None) -> tuple[str, str | None]:
+                     conversation_id: str | None = None, login_session: dict | None = None) -> tuple[str, str | None]:
         plugin = await self._authorized_plugin(
             tenant_id, user_id, plugin_id, require_surface=False,
         )
@@ -83,18 +86,44 @@ class PluginUiService:
             tenant_id=tenant_id, actor_id=user_id, user_id=user_id, activate=False,
             selected_plugin_id=plugin_id,
         )
-        runtime = await self._coordinator.ensure_runtime(
-            tenant_id=tenant_id, profile_version=profile.profile_version,
-        )
-        try:
-            await hydrate_owned_history(
-                http=self._http, host_url=self._runtime_host_url,
-                headers=self._host_headers(), tenant_id=tenant_id,
-                user_id=user_id, target_profile_version=profile.profile_version,
-                runtime_id=runtime.runtime_id,
+        isolation = None
+        max_age = None
+        settings = get_settings()
+        if conversation_id is None and approved_connector(settings, plugin):
+            if not login_session or (login_session.get("main_id"), login_session.get("user_id")) != (tenant_id, user_id):
+                raise HTTPException(401, "mcp_login_required")
+            isolation, credential, max_age = issue_runtime_credential(settings, login_session, plugin, profile.profile_version)
+            try:
+                runtime = await self._coordinator.ensure_mcp_runtime(
+                    tenant_id=tenant_id, profile_version=profile.profile_version, isolation_key=isolation, credential=credential,
+                )
+            except DshRuntimeError:
+                raise HTTPException(503, "plugin_ui_runtime_unavailable") from None
+            if not fixture_poc_enabled(settings):
+                from app.core.db import get_db
+                recorded = await get_db().end_user_sessions.update_one(
+                    {"token_id": login_session["token_id"], "status": "active"},
+                    {"$addToSet": {"mcp_runtime_ids": runtime.runtime_id}},
+                )
+                if not recorded.matched_count:
+                    await self._coordinator.dispose_mcp_runtime(runtime.runtime_id)
+                    raise HTTPException(401, "mcp_login_required")
+        else:
+            runtime = await self._coordinator.ensure_runtime(
+                tenant_id=tenant_id, profile_version=profile.profile_version,
             )
-        except (httpx.HTTPError, ValueError) as exc:
-            raise HTTPException(status_code=503, detail="plugin_ui_history_unavailable") from exc
+        # The standalone credential POC doesn't open or copy chat history. The
+        # normal history endpoint only accepts tenant/profile-scoped Runtimes.
+        if isolation is None:
+            try:
+                await hydrate_owned_history(
+                    http=self._http, host_url=self._runtime_host_url,
+                    headers=self._host_headers(), tenant_id=tenant_id,
+                    user_id=user_id, target_profile_version=profile.profile_version,
+                    runtime_id=runtime.runtime_id,
+                )
+            except (httpx.HTTPError, ValueError) as exc:
+                raise HTTPException(status_code=503, detail="plugin_ui_history_unavailable") from exc
         try:
             inventory = await self._http.get(
                 f"{self._runtime_host_url}/v1/runtimes/{quote(runtime.runtime_id, safe='')}/managed-plugins",
@@ -112,16 +141,28 @@ class PluginUiService:
             tenant_id=tenant_id, user_id=user_id, plugin_id=plugin_id,
             plugin_version=plugin["version"], profile_version=profile.profile_version,
             kernel_session_id=kernel_session_id,
+            mcp_isolation=isolation, max_age=max_age,
         )
         return ticket, kernel_session_id
+
+    async def runtime_for_ticket(self, ticket: PluginUiTicket):
+        if ticket.mcp_isolation is None:
+            return await self._coordinator.ensure_runtime(tenant_id=ticket.tenant_id, profile_version=ticket.profile_version)
+        runtime = await self._coordinator.find_mcp_runtime(tenant_id=ticket.tenant_id,
+            profile_version=ticket.profile_version, isolation_key=ticket.mcp_isolation)
+        if runtime is None:
+            raise HTTPException(410, "plugin_ui_reopen_required")
+        return runtime
+
+    async def dispose_login_runtimes(self, runtime_ids: list[str]) -> None:
+        for runtime_id in runtime_ids:
+            await self._coordinator.dispose_mcp_runtime(runtime_id)
 
     async def proxy(self, ticket: PluginUiTicket, request: Request, path: str) -> StreamingResponse:
         await self._authorized_plugin(ticket.tenant_id, ticket.user_id,
                                       ticket.plugin_id, ticket.plugin_version,
                                       require_surface=False)
-        runtime = await self._coordinator.ensure_runtime(
-            tenant_id=ticket.tenant_id, profile_version=ticket.profile_version,
-        )
+        runtime = await self.runtime_for_ticket(ticket)
         if request.method not in {"GET", "HEAD"}:
             await self._coordinator.refresh_runtime_credentials(runtime.runtime_id)
         suffix = f"/v1/runtimes/{quote(runtime.runtime_id, safe='')}/plugin-ui/{ticket.plugin_id}/{path}"

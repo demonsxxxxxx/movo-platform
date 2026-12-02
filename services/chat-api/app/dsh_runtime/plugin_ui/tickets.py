@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import json
+import re
 import time
 
 
@@ -28,6 +29,7 @@ class PluginUiTicket:
     profile_version: str
     expires_at: int
     kernel_session_id: str | None = None
+    mcp_isolation: str | None = None
 
 
 class PluginUiTickets:
@@ -39,12 +41,15 @@ class PluginUiTickets:
 
     def issue(self, *, tenant_id: str, user_id: str, plugin_id: str,
               plugin_version: str, profile_version: str,
-              kernel_session_id: str | None = None) -> str:
+              kernel_session_id: str | None = None, mcp_isolation: str | None = None, max_age: int | None = None) -> str:
+        age = self.lifetime_seconds if max_age is None else min(self.lifetime_seconds, max_age)
         payload = {"t": tenant_id, "u": user_id, "p": plugin_id,
                    "v": plugin_version, "r": profile_version,
-                   "e": int(time.time()) + self.lifetime_seconds}
+                   "e": int(time.time()) + age}
         if kernel_session_id:
             payload["s"] = kernel_session_id
+        if mcp_isolation:
+            payload["m"] = mcp_isolation
         encoded = _encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         signature = _encode(hmac.digest(self._secret, encoded.encode("ascii"), hashlib.sha256))
         return f"{encoded}.{signature}"
@@ -64,6 +69,9 @@ class PluginUiTickets:
             session_id = payload.get("s")
             if session_id is not None and (not isinstance(session_id, str) or not session_id):
                 raise ValueError("invalid plugin UI ticket")
-            return PluginUiTicket(*values, int(payload["e"]), session_id)
+            isolation = payload.get("m")
+            if isolation is not None and (not isinstance(isolation, str) or not re.fullmatch(r"mcp-login:[0-9a-f]{64}", isolation)):
+                raise ValueError("invalid scoped runtime")
+            return PluginUiTicket(*values, int(payload["e"]), session_id, isolation)
         except (binascii.Error, KeyError, TypeError, ValueError, UnicodeError) as exc:
             raise ValueError("invalid or expired plugin UI ticket") from exc

@@ -1,4 +1,6 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from app.api.deps import guard_enterprise_directory_write
 
 from app.api.routes import analytics, auth, dashboard, deployment_status, directory, directory_import, directory_scope, dsh_plugins, external_search, invite_history, invite_members, knowledge_directories, knowledge_documents, knowledge_settings, knowledge_source_settings, models, offline_packages, organizations, page_collection, personal_knowledge_internal, position_roles, presentation_settings, sandbox_images, sandbox_settings, setup, shortcut_settings, skill_lifecycle, skill_preparation_records, skills, system, system_audit, tools, traffic_allocations, topic_admission
 
@@ -10,13 +12,14 @@ api_router.include_router(sandbox_images.router, prefix="/sandbox-images", tags=
 api_router.include_router(setup.router, prefix="/setup", tags=["setup"])
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
-api_router.include_router(organizations.router, prefix="/organizations", tags=["organizations"])
-api_router.include_router(directory.router, prefix="/directory", tags=["directory"])
-api_router.include_router(directory_import.router, prefix="/directory", tags=["directory"])
+directory_guard = [Depends(guard_enterprise_directory_write)]
+api_router.include_router(organizations.router, prefix="/organizations", tags=["organizations"], dependencies=directory_guard)
+api_router.include_router(directory.router, prefix="/directory", tags=["directory"], dependencies=directory_guard)
+api_router.include_router(directory_import.router, prefix="/directory", tags=["directory"], dependencies=directory_guard)
 api_router.include_router(directory_scope.router, prefix="/directory", tags=["directory"])
-api_router.include_router(invite_history.router, prefix="/directory", tags=["directory"])
+api_router.include_router(invite_history.router, prefix="/directory", tags=["directory"], dependencies=directory_guard)
 api_router.include_router(invite_members.router, prefix="/directory", tags=["directory"])
-api_router.include_router(position_roles.router, prefix="/position-roles", tags=["position-roles"])
+api_router.include_router(position_roles.router, prefix="/position-roles", tags=["position-roles"], dependencies=directory_guard)
 api_router.include_router(system_audit.router, prefix="/system-audit", tags=["system-audit"])
 api_router.include_router(models.router, prefix="/models", tags=["models"])
 api_router.include_router(knowledge_directories.router, prefix="/knowledge/directories", tags=["knowledge-directories"])

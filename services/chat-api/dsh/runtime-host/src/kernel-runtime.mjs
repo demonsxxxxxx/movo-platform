@@ -87,9 +87,11 @@ export class KernelRuntime {
   #skillInvocations
   #nativePluginWeb
   #isolationAdmissionDispose
+  #enterpriseAuth
 
-  constructor({ runtimeId, isolationKey, profileVersion, storageRoot, modelProfile, invokeDeferredTool }) {
+  constructor({ runtimeId, isolationKey, profileVersion, storageRoot, modelProfile, invokeDeferredTool, enterpriseAuth }) {
     this.#invokeDeferredTool = invokeDeferredTool
+    this.#enterpriseAuth = enterpriseAuth
     this.runtimeId = runtimeId
     this.isolationKey = isolationKey
     this.profileVersion = profileVersion
@@ -110,6 +112,7 @@ export class KernelRuntime {
       webSearchProvider: hasConfiguredWebSearch(this.modelProfile) ? 'askai-enterprise' : undefined,
       plugins: this.modelProfile?.plugins,
       pluginModelName: this.modelProfile?.modelName,
+      enterpriseAuth: this.#enterpriseAuth,
     })
     const ctx = await this.#composition.start()
     if (this.#composition.unavailablePlugins.length > 0) {

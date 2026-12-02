@@ -20,6 +20,37 @@ window.__ModuleLoader__.load({
           }
         }
         new PluginWorkspaceNavigation()
+        const panelKeys = () => ctx.slots.entries('main')
+          .map(entry => entry.options.key).filter(key => key && key !== 'conversation')
+        let layout
+        if (!conversationMode) {
+          // The native layout also owns a root view. Only bridge standalone panel actions here.
+          class PluginPanelNavigation extends Service {
+            constructor() {
+              super(ctx, 'layout')
+              let selection = new URLSearchParams(window.location.search).get('panel')
+              const listeners = new Set()
+              this.activePanel = {
+                getSnapshot: () => selection,
+                subscribe: notify => {
+                  listeners.add(notify)
+                  return () => listeners.delete(notify)
+                },
+              }
+              this.selectPanel = id => {
+                if (id === null && window.parent !== window) {
+                  window.parent.postMessage({ type: 'movo:plugin-close' }, '*')
+                  return
+                }
+                if (id !== null && !panelKeys().includes(id)) throw new Error('Plugin panel is not registered')
+                if (id === selection) return
+                selection = id
+                listeners.forEach(notify => notify())
+              }
+            }
+          }
+          layout = new PluginPanelNavigation()
+        }
         ctx.slots.register({
           name: 'root',
           children: conversationMode
@@ -36,13 +67,10 @@ window.__ModuleLoader__.load({
             React.useCallback(notify => ctx.slots.subscribe('main', notify), []),
             React.useCallback(() => ctx.slots.getVersion('main'), []),
           )
-          const entries = ctx.slots.entries('main')
-          const initial = new URLSearchParams(window.location.search).get('panel')
-          const [active, setActive] = React.useState(initial)
+          const active = React.useSyncExternalStore(layout.activePanel.subscribe, layout.activePanel.getSnapshot)
           // The isolated boot contains one plugin and the native conversation page.
           // Runtime fiber names are not stable package identifiers.
-          const keys = entries.filter(entry => entry.options.key !== 'conversation')
-            .map(entry => entry.options.key).filter(Boolean)
+          const keys = panelKeys()
           const key = keys.includes(active) ? active : keys[0]
           return React.createElement('main', {
             style: { width: '100%', height: '100vh', overflow: 'hidden', background: '#fff' },
@@ -52,7 +80,7 @@ window.__ModuleLoader__.load({
           }, keys.map(panel => React.createElement('button', {
             key: panel,
             type: 'button',
-            onClick: () => setActive(panel),
+            onClick: () => layout.selectPanel(panel),
             'aria-current': panel === key ? 'page' : undefined,
             style: { border: 0, padding: '8px 12px', cursor: 'pointer', background: panel === key ? '#eaf1ff' : 'transparent' },
           }, panel))) : null,

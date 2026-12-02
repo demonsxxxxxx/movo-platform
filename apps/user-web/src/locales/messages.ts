@@ -759,6 +759,11 @@ export const messages = {
   // Login Modal
   'login.title': { zh: '登录 MOVO', en: 'Sign in to MOVO' },
   'login.password_desc': { zh: '使用企业管理员分配的员工账号登录。', en: 'Use the employee account provided by your enterprise administrator.' },
+  'login.enterprise_desc': { zh: '使用公司 Windows 域身份登录。', en: 'Sign in with your company Windows domain identity.' },
+  'login.enterprise_button': { zh: '使用公司 AD 登录', en: 'Sign in with company AD' },
+  'login.enterprise_verifying': { zh: '正在验证 Windows 域身份…', en: 'Verifying your Windows domain identity…' },
+  'login.enterprise_failed': { zh: '登录未完成。请检查内网连接；若仍失败，请联系管理员核对员工绑定。', en: 'Sign-in failed. Check your corporate network connection. If it still fails, ask an administrator to check your employee link.' },
+  'login.enterprise_unavailable': { zh: '企业登录尚未配置，请联系管理员。', en: 'Company sign-in is not configured. Contact your administrator.' },
   'login.method_label': { zh: '登录方式', en: 'Sign-in method' },
   'login.method.password': { zh: '账号密码', en: 'Username & Password' },
   'login.username_label': { zh: '员工账号', en: 'Employee Username' },

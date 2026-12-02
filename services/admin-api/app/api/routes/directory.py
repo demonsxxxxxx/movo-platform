@@ -211,7 +211,7 @@ class UserCustomValuesPayload(BaseModel):
 
 
 class UserIdentityPayload(BaseModel):
-    provider: str = Field(pattern=r"^(dingtalk|wecom|feishu)$")
+    provider: str = Field(pattern=r"^(ad|dingtalk|wecom|feishu)$")
     providerUserId: str = Field(min_length=1, max_length=128)
     unionId: str = Field(default="", max_length=128)
     corpId: str = Field(default="", max_length=128)
@@ -666,6 +666,8 @@ async def update_user(user_id: str, payload: UserUpdatePayload, current_user: di
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="登录名已存在") from retry_exc
         else:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="登录名已存在") from exc
+    if settings.enterprise_identity_enabled and payload.status == "disabled":
+        await _revoke_enterprise_employee_sessions(db, main_id, user_id)
     await _upsert_user_relations(main_id, user_id, payload.primaryDepartmentId, department_ids)
     await role_service.repository.replace_user_roles(main_id, user_id, payload.roleIds, payload.primaryRoleId, actor=str(current_user.get("username", "")))
     await role_service.repository.audit(
@@ -706,6 +708,14 @@ async def delete_user(user_id: str, current_user: dict = Depends(get_current_adm
     return {"success": True}
 
 
+async def _revoke_enterprise_employee_sessions(db: Any, main_id: str, user_id: str) -> None:
+    now = _now()
+    filter_scope = {"main_id": main_id, "auth_source": "enterprise-ad", "status": "active"}
+    revoked = {"$set": {"status": "revoked", "updated_at": now, "revoked_at": now}}
+    await db.end_user_sessions.update_many({**filter_scope, "user_id": user_id}, revoked)
+    await db.admin_sessions.update_many({**filter_scope, "enterprise_user_id": user_id}, revoked)
+
+
 @router.post("/users/{user_id}/disable")
 async def disable_user(user_id: str, current_user: dict = Depends(get_current_admin_user)) -> dict[str, bool]:
     main_id = _main_id(current_user)
@@ -715,6 +725,8 @@ async def disable_user(user_id: str, current_user: dict = Depends(get_current_ad
     if exists is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     await db[USER_COLLECTION].update_one({"_id": user_oid, "main_id": main_id}, {"$set": {"status": "disabled", "updated_at": _now()}})
+    if settings.enterprise_identity_enabled:
+        await _revoke_enterprise_employee_sessions(db, main_id, user_id)
     await _write_audit(main_id, str(current_user.get("username", "")), "disable", "user", user_id, {})
     return {"success": True}
 
@@ -1137,6 +1149,8 @@ async def add_user_identity(
     current_user: dict = Depends(get_current_admin_user),
 ) -> dict[str, Any]:
     main_id = _main_id(current_user)
+    if payload.provider == "ad" and current_user.get("group_code") != "system_admin":
+        raise HTTPException(403, "enterprise_directory_read_only")
     db = get_db()
     user_oid = _safe_oid(user_id, "用户ID无效")
     user = await db[USER_COLLECTION].find_one({"_id": user_oid, "main_id": main_id})
@@ -1174,6 +1188,8 @@ async def delete_user_identity(identity_id: str, current_user: dict = Depends(ge
     row = await db[USER_IDENTITY_COLLECTION].find_one({"_id": id_oid, "main_id": main_id})
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="身份绑定不存在")
+    if row.get("provider") == "ad" and current_user.get("group_code") != "system_admin":
+        raise HTTPException(403, "enterprise_directory_read_only")
     await db[USER_IDENTITY_COLLECTION].delete_one({"_id": id_oid, "main_id": main_id})
     await _write_audit(main_id, str(current_user.get("username", "")), "delete", "user_identity", identity_id, {})
     return {"success": True}

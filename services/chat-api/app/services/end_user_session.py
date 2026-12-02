@@ -30,13 +30,36 @@ async def resolve_session_user(authorization: str | None) -> dict:
     )
     if not token_id:
         raise HTTPException(status_code=401, detail="invalid_token")
+    return await resolve_session_by_id(token_id)
 
+
+async def resolve_session_by_id(token_id: str) -> dict:
+    """Recheck a session after its caller's authentication has been verified."""
+    settings = get_settings()
     db = get_db()
     session_doc = await db[USER_SESSION_COLLECTION].find_one(
         {"token_id": token_id, "status": "active"}
     )
     if not session_doc:
         raise HTTPException(status_code=401, detail="session_not_found")
+
+    if session_doc.get("auth_source") == "enterprise-ad" and not settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        raise HTTPException(status_code=401, detail="enterprise_login_disabled")
+    if settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
+        binding_id = session_doc.get("enterprise_binding_id")
+        if (
+            session_doc.get("auth_source") != "enterprise-ad"
+            or session_doc.get("main_id") != settings.MOVO_ENTERPRISE_MAIN_ID
+            or not session_doc.get("enterprise_work_id")
+            or not isinstance(binding_id, str) or not ObjectId.is_valid(binding_id)
+        ):
+            raise HTTPException(status_code=401, detail="enterprise_login_required")
+        if not await db.user_identities.find_one({
+            "_id": ObjectId(binding_id),
+            "main_id": session_doc["main_id"], "user_id": session_doc.get("user_id"),
+            "provider": "ad", "provider_user_id": session_doc["enterprise_work_id"], "bind_status": "bound",
+        }, {"_id": 1}):
+            raise HTTPException(status_code=401, detail="enterprise_identity_unbound")
 
     now = datetime.utcnow()
     if session_doc.get("expires_at") and session_doc["expires_at"] < now:

@@ -30,6 +30,30 @@ class RuntimeCoordinator:
     async def ensure_runtime(self, *, tenant_id: str, profile_version: str):
         return await self._runtime(tenant_id=tenant_id, profile_version=profile_version)
 
+    async def ensure_mcp_runtime(self, *, tenant_id: str, profile_version: str, isolation_key: str, credential: dict):
+        try:
+            return await self._gateway.create_runtime(CreateRuntimeRequest(
+                tenant_id=tenant_id, profile_version=profile_version, isolation_key=isolation_key, mcp_login=credential,
+            ))
+        except DshRuntimeError:
+            runtime = await self.find_mcp_runtime(tenant_id=tenant_id, profile_version=profile_version,
+                                                  isolation_key=isolation_key)
+            if runtime is None:
+                raise
+            return runtime
+
+    async def find_mcp_runtime(self, *, tenant_id: str, profile_version: str, isolation_key: str):
+        return await self._gateway.discover_runtime(
+            tenant_id=tenant_id, profile_version=profile_version, isolation_key=isolation_key,
+        )
+
+    async def dispose_mcp_runtime(self, runtime_id: str) -> None:
+        try:
+            await self._gateway.dispose_runtime(runtime_id)
+        except DshRuntimeError as exc:
+            if str(exc) != f"DSH Runtime Host rejected the request: runtime not found: {runtime_id}":
+                raise
+
     async def refresh_runtime_credentials(self, runtime_id: str) -> None:
         await self._gateway.refresh_runtime_credentials(runtime_id)
 
