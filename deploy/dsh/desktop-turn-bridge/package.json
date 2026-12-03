@@ -1,0 +1,9 @@
+{
+  "name": "movo-desktop-turn-bridge",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "files": ["index.js", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

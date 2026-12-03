@@ -26,6 +26,7 @@ defineProps<{ bindings: AppSidebarBindings }>()
 <template>
   <AppSidebarLayout v-show="bindings.visible" v-bind="bindings.layout">
     <template #history>
+      <slot name="before-history" />
       <SessionHistorySidebar v-bind="bindings.history">
         <template #desktop-plugin-shortcuts>
           <PluginShortcutNavigation v-if="bindings.layout.desktop" v-bind="bindings.pluginShortcuts" embedded />

@@ -55,8 +55,9 @@ const emit = defineEmits<{
     />
 
     <div class="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+      <slot v-if="currentView === 'desktop-history'" name="desktop-history" />
       <AppFeaturePages
-        v-if="currentView !== 'chat'"
+        v-else-if="currentView !== 'chat'"
         :current-view="currentView"
         :user-id="userId"
         :main-id="mainId"

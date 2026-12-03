@@ -1,0 +1,6 @@
+- insert:
+    - id: movo-desktop-turn-bridge
+      name: movo-desktop-turn-bridge
+      config:
+        movoOrigin: 'http://10.56.1.72:18372'
+        testPrompt: 'MOVO desktop pilot 8d41c7. Reply only MOVO-BRIDGE-OK. Do not use tools.'

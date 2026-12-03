@@ -160,6 +160,7 @@ from app.api.endpoints import (
     skill_shares,
     session_shares,
     session_snapshots,
+    desktop_turns,
     session_live,
     sandbox_audit_internal,
     resource_feedback,
@@ -201,6 +202,7 @@ app.include_router(skill_share_direct.router, prefix="/api")
 app.include_router(skill_shares.router, prefix="/api")
 app.include_router(session_shares.router, prefix="/api")
 app.include_router(session_snapshots.router, prefix="/api")
+app.include_router(desktop_turns.router, prefix="/api")
 app.include_router(session_live.router, prefix="/api")
 app.include_router(context_usage.router, prefix="/api")
 app.include_router(image_edits.router, prefix="/api")
@@ -293,6 +295,8 @@ async def startup_event() -> None:
     await db.chat_messages.create_index([("main_id", 1), ("user_id", 1), ("session_id", 1), ("seq", 1)])
     await db.session_history_snapshots.create_index([("main_id", 1), ("token_hash", 1)], unique=True)
     await db.session_history_snapshots.create_index([("main_id", 1), ("owner_user_id", 1), ("session_id", 1)])
+    if settings.MOVO_DESKTOP_TURN_PILOT_ENABLED:
+        await desktop_turns.ensure_indexes(db)
     await db.execution_logs.create_index([("main_id", 1), ("session_id", 1), ("message_id", 1)])
     await db.user_skills.create_index([("main_id", 1), ("user_id", 1), ("created_at", -1)])
     await db.user_skills.create_index(

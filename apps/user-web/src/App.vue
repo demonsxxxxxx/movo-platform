@@ -13,6 +13,7 @@ import AppAccountDialogs from './components/AppAccountDialogs.vue'
 import productUiExtension from '@movo-product-extension'
 import AppDesktopNavigation from './components/desktop/AppDesktopNavigation.vue'
 import SessionSnapshotViewer from './components/session/SessionSnapshotViewer.vue'
+import DesktopHistoryPage from './components/session/DesktopHistoryPage.vue'
 import DesktopServerSetup from './components/desktop/DesktopServerSetup.vue'
 import CreateProjectDialog from './components/code/CreateProjectDialog.vue'
 import { capabilities } from './platform'
@@ -33,7 +34,8 @@ import { useAppStartup } from './composables/useAppStartup'
 import { useAppViewState } from './composables/useAppViewState'
 import { useAppAuthState } from './composables/useAppAuthState'
 import { useAppSessionState } from './composables/useAppSessionState'
-import { useAppNavigation } from './composables/useAppNavigation'
+import { desktopHistoryPath, useAppNavigation } from './composables/useAppNavigation'
+import { listPrivateDesktopTurns } from './api/sessionSnapshots'
 import { useAccountIdentity } from './composables/useAccountIdentity'
 import { useAuthProfileRefresh } from './composables/useAuthProfileRefresh'
 import { useAuthLogin } from './composables/useAuthLogin'
@@ -367,10 +369,41 @@ const {
   showError: message => shareToast.error(message),
 })
 
+const privateDesktopTurnId = ref(new URLSearchParams(window.location.search).get('desktop-turn'))
+const canOpenDesktopHistory = ref(false)
+watch([authToken, getMainId, getUserId], async ([token, , userId], _, onCleanup) => {
+  canOpenDesktopHistory.value = false
+  if (capabilities.isDesktop || !token || !userId) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const page = await listPrivateDesktopTurns(undefined, controller.signal)
+    if (!controller.signal.aborted) canOpenDesktopHistory.value = page !== null
+  } catch {
+    // A failed availability check must not interrupt regular Web history.
+  }
+}, { immediate: true })
+
+function openDesktopHistory() {
+  closeSessionSearch()
+  navigateTo('desktop-history')
+}
+
+function closePrivateDesktopTurn() {
+  const url = new URL(window.location.href)
+  url.searchParams.delete('desktop-turn')
+  window.history.replaceState(window.history.state, '', url)
+  privateDesktopTurnId.value = null
+}
+
+function startSessionAfterSignIn() {
+  startLocalSession({ shouldNavigate: currentView.value !== 'desktop-history' })
+}
+
 const { refreshUserProfile } = useAuthProfileRefresh({
   token: authToken, profile: userProfile, loginOpen, sessionsLoading, currentView,
   tokenStorageKey: authTokenKey, profileStorageKey: authUserProfileKey,
-  startLocalSession,
+  startLocalSession: startSessionAfterSignIn,
   loadSessions: () => loadSessions(true),
   loadSharedSessions: () => loadSharedSessions(true),
   joinPendingSharedSession,
@@ -389,7 +422,7 @@ const { handleLoginSuccess } = useAuthLogin({
   resetChat: () => chatRuntime.reset(),
   clearProjectState: () => clearUserBoundProjectState(true),
   persistSavedUser: persistSavedUsers,
-  startLocalSession,
+  startLocalSession: startSessionAfterSignIn,
   loadSessions: () => loadSessions(true),
   loadSharedSessions: () => loadSharedSessions(true),
   joinPendingSharedSession,
@@ -567,7 +600,21 @@ const sidebarBindings = useAppSidebarBindings({
       @account="toggleUserMenu"
       @avatar-error="handleAvatarError"
     />
-    <AppSidebarContent :bindings="sidebarBindings" />
+    <AppSidebarContent :bindings="sidebarBindings">
+      <template #before-history>
+        <a
+          v-if="canOpenDesktopHistory"
+          :href="desktopHistoryPath"
+          :aria-current="currentView === 'desktop-history' ? 'page' : undefined"
+          class="mx-3 mb-2 flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm hover:bg-gray-200/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+          :class="currentView === 'desktop-history' ? 'border border-gray-200 bg-white font-semibold text-blue-700' : 'text-gray-700'"
+          @click.exact.left.prevent="openDesktopHistory"
+        >
+          <svg aria-hidden="true" class="h-[18px] w-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+          {{ t('desktopHistory.title') }}
+        </a>
+      </template>
+    </AppSidebarContent>
 
     <AppMainRegion
       :desktop="capabilities.isDesktop"
@@ -601,6 +648,12 @@ const sidebarBindings = useAppSidebarBindings({
       @open-session="selectSession"
       @usage-back="closeTokenUsagePage"
     >
+      <template #desktop-history>
+        <DesktopHistoryPage
+          v-if="!capabilities.isDesktop && authToken && getUserId() && !privateDesktopTurnId"
+          :key="`${getMainId()}:${getUserId()}`"
+        />
+      </template>
       <template #chat>
             <SessionSearchOverlay
               :open="sessionSearchOpen"
@@ -702,7 +755,14 @@ const sidebarBindings = useAppSidebarBindings({
   />
   <DesktopSettingsDialog :open="capabilities.isDesktop && settingsPanelOpen" @close="closeSettingsPanel" />
   <SessionSnapshotViewer
-    v-if="pendingSnapshotToken && authToken && userProfile"
+    v-if="privateDesktopTurnId && authToken && userProfile"
+    :key="`${getMainId()}:${getUserId()}:${privateDesktopTurnId}`"
+    :private-turn-id="privateDesktopTurnId"
+    :close-label="currentView === 'desktop-history' ? t('desktopHistory.back') : undefined"
+    @close="closePrivateDesktopTurn"
+  />
+  <SessionSnapshotViewer
+    v-else-if="pendingSnapshotToken && authToken && userProfile"
     :token="pendingSnapshotToken"
     @close="pendingSnapshotToken = null"
   />

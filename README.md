@@ -242,6 +242,7 @@ Source builds download Playwright, LibreOffice, Docling and model assets, so the
 | `services/chat-api/dsh/runtime-host/` | Node.js DSH Runtime Host |
 | `services/admin-api/` | FastAPI organization, user, model and platform management API |
 | `services/document-parser/` | Document parsing, preview, retrieval API and worker |
+| [`deploy/dsh/`](deploy/dsh/README.md) | MOVO's DSH Desktop plugins, downloads, and pilot verification |
 | `deploy/` | Bootstrap and gateway configuration |
 
 ## Contributing and support

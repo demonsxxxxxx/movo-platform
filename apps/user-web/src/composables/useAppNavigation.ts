@@ -3,7 +3,9 @@ import { entryVisibilityReady, viewEntryVisible } from './useEntryVisibility'
 import { t } from './i18n'
 
 export type AppView = 'chat' | 'skills' | 'plugins' | 'tools' | 'knowledge'
-  | 'skill-config' | 'composite-editor' | 'token-usage' | 'scheduled-tasks'
+  | 'skill-config' | 'composite-editor' | 'token-usage' | 'scheduled-tasks' | 'desktop-history'
+
+export const desktopHistoryPath = '/desktop-history'
 
 export function resolveViewFromPath(pathname: string): AppView {
   const path = String(pathname || '/').replace(/\/+$/, '') || '/'
@@ -13,6 +15,7 @@ export function resolveViewFromPath(pathname: string): AppView {
   if (path === '/tools') return 'tools'
   if (path === '/knowledge') return 'knowledge'
   if (path === '/scheduled-tasks') return 'scheduled-tasks'
+  if (path === desktopHistoryPath) return 'desktop-history'
   return 'chat'
 }
 
@@ -21,6 +24,7 @@ function routePathForView(view: AppView): string {
   if (view === 'tools') return '/tools'
   if (view === 'knowledge') return '/knowledge'
   if (view === 'scheduled-tasks') return '/scheduled-tasks'
+  if (view === 'desktop-history') return desktopHistoryPath
   if (view === 'skills' || view === 'skill-config' || view === 'composite-editor') return '/skills'
   if (view === 'plugins') return '/plugins'
   return '/'

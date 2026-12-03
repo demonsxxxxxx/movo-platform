@@ -243,6 +243,7 @@ PUBLIC_BASE_URL=https://movo.example.com
 | `services/chat-api/dsh/runtime-host/` | Node.js DSH Runtime Host |
 | `services/admin-api/` | FastAPI 组织、用户、模型和平台管理 API |
 | `services/document-parser/` | 文档解析、预览、检索 API 和 Worker |
+| [`deploy/dsh/`](deploy/dsh/README.md) | MOVO 的 DSH Desktop 插件、安装包与验收记录 |
 | `deploy/` | 初始化与统一网关配置 |
 
 ## 参与贡献与支持
