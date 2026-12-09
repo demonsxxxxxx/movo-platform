@@ -22,6 +22,7 @@ const props = defineProps<{
   message: ChatMessage
   sessionId?: string
   live: boolean
+  readOnlySnapshot?: boolean
   connectionLostAt?: number
   codeSession?: DshCodeSession | null
   locale: Locale
@@ -67,13 +68,14 @@ const artifactPaths = computed(() => {
     <ExecutionViewV3
       :store="store"
       :live="live"
+      :read-only-snapshot="readOnlySnapshot"
       :connection-lost-at="connectionLostAt"
       :quota-notice="quotaNotice"
       @resolve-permission="(requestId, decision) => emit('resolve-permission', requestId, decision)"
     />
   </div>
   <LocalBrowserInterventionPrompt
-    v-if="intervention"
+    v-if="intervention && !readOnlySnapshot"
     class="mt-2"
     :category="intervention.category"
     :domain="intervention.domain || intervention.reason"
@@ -88,13 +90,14 @@ const artifactPaths = computed(() => {
     class="assistant-content"
     :content="message.content"
     :artifact-paths="artifactPaths"
-    :file-references="Boolean(codeSession)"
+    :file-references="Boolean(codeSession) && !readOnlySnapshot"
+    :read-only-snapshot="readOnlySnapshot"
     @download-artifact="emit('download-artifact-path', $event)"
     @open-file="emit('open-file', $event)"
     @image-preview="emit('image-preview', $event)"
   />
   <CodeTaskChangeCard
-    v-if="message._codeChanges && codeSession"
+    v-if="message._codeChanges && codeSession && !readOnlySnapshot"
     class="mt-3"
     :session-id="codeSession.kernel_session_id"
     :changes="message._codeChanges"
@@ -102,7 +105,7 @@ const artifactPaths = computed(() => {
     @review="(changes, path) => emit('review-code-changes', changes, path)"
     @undone="emit('changes-undone', $event)"
   />
-  <div class="mt-3">
+  <div v-if="!readOnlySnapshot" class="mt-3">
     <ArtifactList
       :store="store"
       :content="message.content"
@@ -130,5 +133,5 @@ const artifactPaths = computed(() => {
       <span>{{ evidenceLabel }}</span>
     </button>
   </div>
-  <AssistantMessageActions :message="message" :locale="locale" :live="live" />
+  <AssistantMessageActions :message="message" :locale="locale" :live="live" :read-only-snapshot="readOnlySnapshot" />
 </template>

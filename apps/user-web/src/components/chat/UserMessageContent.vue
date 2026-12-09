@@ -32,6 +32,7 @@ defineProps<{
   authorLabel: string
   locale: Locale
   sessionId?: string
+  readOnlySnapshot?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'image-preview', src: string, alt: string): void
@@ -67,7 +68,7 @@ function normalizeUserContent(content: string): string {
       {{ t('scheduled.autoSent') }}
     </div>
     <AnsweredQuestionMessage v-if="message.question_answer" :entry="message.question_answer" />
-    <CollapsibleUserText v-else :text="normalizeUserContent(message.content)" :locale="locale" />
+    <CollapsibleUserText v-else :text="readOnlySnapshot ? message.content : normalizeUserContent(message.content)" :locale="locale" />
     <KnowledgeReferenceChips :items="message.knowledge_references || []" />
     <div v-if="message.images?.length" class="mt-3 flex flex-wrap gap-2">
     <img
@@ -113,6 +114,7 @@ function normalizeUserContent(content: string): string {
     class="pointer-events-none absolute right-2 top-full z-10 max-w-full -translate-y-1 opacity-0 transition-opacity duration-150 group-hover/user-message:pointer-events-auto group-hover/user-message:opacity-100 group-focus-within/user-message:pointer-events-auto group-focus-within/user-message:opacity-100"
     :text="message.content"
     :time="formatAppTime(message.created_at, '')"
+    :hide-schedule="readOnlySnapshot"
     @schedule="emit('schedule', { prompt: message.content, sessionId })"
   />
 </template>

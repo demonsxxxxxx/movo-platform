@@ -184,6 +184,7 @@ watch([hasOtherDevices, projectHistoryLoading], ([hasOther, loading]) => {
         >
           {{ sessionsLoadingMore ? t('ui.loading') : t('app.sidebar.load_more') }}
         </button>
+        <slot name="after-normal-history" />
         <!-- Shared conversations follow ordinary conversations. -->
         <template v-if="sharedSessions.length">
           <button type="button" class="group mt-4 flex w-full items-center gap-1 px-2 pb-1 text-left text-[10px] font-bold uppercase tracking-[0.1em] text-gray-400" :aria-expanded="sharedHistoryExpanded" @click="sharedHistoryExpanded = !sharedHistoryExpanded">

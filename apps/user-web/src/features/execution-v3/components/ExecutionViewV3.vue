@@ -12,7 +12,7 @@ import { elapsedRunMs, formatRunDuration } from '../domain/runTiming'
 import { failureMessageKey } from '../domain/failureMessage'
 import type { QuotaNotice } from '../../../composables/useQuotaNotice'
 
-const props = defineProps<{ store: ExecutionStoreV3; live?: boolean; connectionLostAt?: number; quotaNotice?: QuotaNotice }>()
+const props = defineProps<{ store: ExecutionStoreV3; live?: boolean; connectionLostAt?: number; quotaNotice?: QuotaNotice; readOnlySnapshot?: boolean }>()
 const emit = defineEmits<{
   (event: 'resolve-permission', requestId: string, decision: 'allow' | 'deny' | 'always_allow'): void
 }>()
@@ -112,7 +112,7 @@ function toggle() {
           :status-items="entry.statusItems"
           :run-status="store.state.runStatus"
         />
-        <CommentaryItem v-else-if="entry.item.kind === 'commentary'" v-show="!collapsed" :item="entry.item" />
+        <CommentaryItem v-else-if="entry.item.kind === 'commentary'" v-show="!collapsed" :item="entry.item" :read-only-snapshot="readOnlySnapshot" />
         <ProvisionalAssistantItem v-else-if="entry.item.kind === 'final_answer'" :item="entry.item" />
         <ActivityItem
           v-else

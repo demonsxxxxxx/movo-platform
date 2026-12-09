@@ -2,7 +2,7 @@
 import type { ExecutionItemV3 } from '../domain/model'
 import AssistantMarkdown from '../../../components/chat/AssistantMarkdown.vue'
 
-defineProps<{ item: ExecutionItemV3 }>()
+defineProps<{ item: ExecutionItemV3; readOnlySnapshot?: boolean }>()
 </script>
 
 <template>
@@ -10,6 +10,7 @@ defineProps<{ item: ExecutionItemV3 }>()
     v-if="String(item.payload?.text || '').trim()"
     class="commentary-copy"
     :content="String(item.payload?.text || '')"
+    :read-only-snapshot="readOnlySnapshot"
     compact
   />
 </template>

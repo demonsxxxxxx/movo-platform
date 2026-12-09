@@ -10,6 +10,7 @@ import { highlightAssistantCode } from '../../utils/assistantCodeHighlight'
 const parser = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false })
 parser.validateLink = value => Boolean(safeUrl(value)) || value.startsWith('sandbox:/') || !/^[a-z][a-z0-9+.-]*:/i.test(value)
 const allowedTags = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'em', 'strong', 's'])
+type RenderOptions = { fileReferences: boolean; artifactPaths: Record<string, string>; readOnlySnapshot: boolean }
 
 function highlightedCode(source: string, language: string): VNodeChild[] {
   const highlighted = highlightAssistantCode(source, language)
@@ -33,7 +34,7 @@ function safeUrl(raw: string): string | null {
   } catch { return null }
 }
 
-function inline(tokens: Token[], props: { fileReferences: boolean; artifactPaths: Record<string, string> }): VNodeChild[] {
+function inline(tokens: Token[], props: RenderOptions): VNodeChild[] {
   const roots: VNodeChild[] = []
   const stack: Array<{ tag: string; attrs: Record<string, unknown>; children: VNodeChild[] }> = []
   const append = (child: VNodeChild) => (stack.at(-1)?.children || roots).push(child)
@@ -41,19 +42,19 @@ function inline(tokens: Token[], props: { fileReferences: boolean; artifactPaths
     if (token.type === 'text') { append(token.content); continue }
     if (token.type === 'softbreak' || token.type === 'hardbreak') { append(h('br')); continue }
     if (token.type === 'code_inline') {
-      const artifact = Object.prototype.hasOwnProperty.call(props.artifactPaths, token.content)
+      const artifact = !props.readOnlySnapshot && Object.prototype.hasOwnProperty.call(props.artifactPaths, token.content)
         ? props.artifactPaths[token.content] : null
       if (artifact) {
         append(h('button', { type: 'button', 'data-artifact-path': artifact, class: 'assistant-inline-code assistant-file-reference' }, token.content))
         continue
       }
-      const path = props.fileReferences ? workspaceFileReference(token.content) : null
+      const path = props.fileReferences && !props.readOnlySnapshot ? workspaceFileReference(token.content) : null
       append(h('code', { class: path ? 'assistant-inline-code assistant-file-reference' : 'assistant-inline-code', ...(path ? { 'data-workspace-file': path, role: 'button', tabindex: 0 } : {}) }, token.content))
       continue
     }
     if (token.type === 'image') {
       const src = safeUrl(token.attrGet('src') || '')
-      if (src) append(h('img', { src, alt: token.content, role: 'button', tabindex: 0, loading: 'lazy' }))
+      if (src && !props.readOnlySnapshot) append(h('img', { src, alt: token.content, role: 'button', tabindex: 0, loading: 'lazy' }))
       else append(token.content)
       continue
     }
@@ -61,8 +62,8 @@ function inline(tokens: Token[], props: { fileReferences: boolean; artifactPaths
       const tag = token.type === 'link_open' ? 'a' : token.tag
       if (tag === 'a') {
         const target = token.attrGet('href') || ''
-        const href = safeUrl(target)
-        const artifact = Object.prototype.hasOwnProperty.call(props.artifactPaths, target) ? props.artifactPaths[target] : null
+        const href = props.readOnlySnapshot ? null : safeUrl(target)
+        const artifact = !props.readOnlySnapshot && Object.prototype.hasOwnProperty.call(props.artifactPaths, target) ? props.artifactPaths[target] : null
         stack.push({ tag: href ? 'a' : artifact ? 'button' : 'span', attrs: href ? { href, target: '_blank', rel: 'noopener noreferrer nofollow' } : artifact ? { type: 'button', 'data-artifact-path': artifact } : {}, children: [] })
       } else if (allowedTags.has(tag)) stack.push({ tag, attrs: {}, children: [] })
       continue
@@ -75,7 +76,7 @@ function inline(tokens: Token[], props: { fileReferences: boolean; artifactPaths
   return roots
 }
 
-function renderTokens(tokens: Token[], props: { fileReferences: boolean; artifactPaths: Record<string, string> }): VNodeChild[] {
+function renderTokens(tokens: Token[], props: RenderOptions): VNodeChild[] {
   const roots: VNodeChild[] = []
   const stack: Array<{ tag: string; attrs: Record<string, unknown>; children: VNodeChild[] }> = []
   let currentHeading = ''
@@ -93,12 +94,12 @@ function renderTokens(tokens: Token[], props: { fileReferences: boolean; artifac
         const block = parseVisualBlock(token.content, currentHeading)
         if (block) { append(h(AssistantVisualBlock, { block })); continue }
       }
-      if (language === 'mermaid') {
+      if (language === 'mermaid' && !props.readOnlySnapshot) {
         const source = sanitizeMermaid(token.content)
         append(h('div', { class: 'mermaid', 'data-raw': encodeURIComponent(source) }, source))
         continue
       }
-      if (language === 'chart') { append(h('div', { class: 'chart-container', style: 'height:360px' }, [h('canvas', { class: 'chart-block', 'data-chart': encodeURIComponent(token.content) })])); continue }
+      if (language === 'chart' && !props.readOnlySnapshot) { append(h('div', { class: 'chart-container', style: 'height:360px' }, [h('canvas', { class: 'chart-block', 'data-chart': encodeURIComponent(token.content) })])); continue }
       const source = token.content.replace(/\n$/, '')
       append(h('div', { class: 'assistant-code-block' }, [
         h('div', { class: 'assistant-code-header' }, [h('span', { class: 'assistant-code-language' }, language.toUpperCase()), h('button', { class: 'assistant-code-copy', type: 'button', 'aria-label': t('chat.copy_code'), title: t('chat.copy_code') }, [
@@ -136,6 +137,7 @@ export default defineComponent({
   props: {
     content: { type: String, required: true },
     fileReferences: { type: Boolean, default: false },
+    readOnlySnapshot: { type: Boolean, default: false },
     artifactPaths: { type: Object as PropType<Record<string, string>>, default: () => ({}) },
   },
   setup(props) {

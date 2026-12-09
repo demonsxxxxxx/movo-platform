@@ -7,7 +7,11 @@ export type AppView = 'chat' | 'skills' | 'plugins' | 'tools' | 'knowledge'
 
 export const desktopHistoryPath = '/desktop-history'
 
-export function resolveViewFromPath(pathname: string): AppView {
+export function desktopTurnHref(id: string): string {
+  return `${desktopHistoryPath}?desktop-turn=${encodeURIComponent(id)}`
+}
+
+export function resolveViewFromPath(pathname: string, search = ''): AppView {
   const path = String(pathname || '/').replace(/\/+$/, '') || '/'
   if (path === '/usage' || path === '/token-usage') return 'token-usage'
   if (path === '/skills') return 'skills'
@@ -15,7 +19,7 @@ export function resolveViewFromPath(pathname: string): AppView {
   if (path === '/tools') return 'tools'
   if (path === '/knowledge') return 'knowledge'
   if (path === '/scheduled-tasks') return 'scheduled-tasks'
-  if (path === desktopHistoryPath) return 'desktop-history'
+  if (path === desktopHistoryPath || (path === '/' && new URLSearchParams(search).has('desktop-turn'))) return 'desktop-history'
   return 'chat'
 }
 
@@ -40,12 +44,12 @@ export function useAppNavigation(currentView: Ref<AppView>, closeSessionSearch: 
     if (typeof window === 'undefined') return
     const nextPath = routePathForView(view)
     const currentPath = window.location.pathname || '/'
-    if (currentPath === nextPath) return
+    if (currentPath === nextPath && !(view === 'chat' && new URLSearchParams(window.location.search).has('desktop-turn'))) return
     window.history[replace ? 'replaceState' : 'pushState']({}, '', nextPath)
   }
 
   function handlePopState(): void {
-    currentView.value = resolveViewFromPath(window.location.pathname)
+    currentView.value = resolveViewFromPath(window.location.pathname, window.location.search)
     if (currentView.value !== 'chat') closeSessionSearch()
   }
 

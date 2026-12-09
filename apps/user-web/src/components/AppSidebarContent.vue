@@ -28,6 +28,7 @@ defineProps<{ bindings: AppSidebarBindings }>()
     <template #history>
       <slot name="before-history" />
       <SessionHistorySidebar v-bind="bindings.history">
+        <template #after-normal-history><slot name="after-normal-history" /></template>
         <template #desktop-plugin-shortcuts>
           <PluginShortcutNavigation v-if="bindings.layout.desktop" v-bind="bindings.pluginShortcuts" embedded />
         </template>
