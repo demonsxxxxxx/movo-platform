@@ -34,6 +34,10 @@ class _Bindings:
     async def current(self, *_args, **_kwargs):
         return self.binding
 
+    async def revoke_turn_credential(self, _binding_id, *, message_id):
+        assert self.binding["active_turn"]["message_id"] == message_id
+        self.binding["active_turn"]["credential_cancelled"] = True
+
     async def finish_turn(self, _binding_id: str, *, message_id: str, status: str) -> None:
         assert message_id == "message-a"
         self.binding["active_turn"] = {"message_id": message_id, "status": status}
@@ -130,6 +134,7 @@ def test_cancel_does_not_unlock_while_host_reports_pending_work() -> None:
                 "conversation-a", tenant_id="tenant-a", user_id="user-a"
             )
         assert bindings.binding["active_turn"]["status"] == "running"
+        assert bindings.binding["active_turn"]["credential_cancelled"] is True
         assert conversations.cleared is False
 
     asyncio.run(run())

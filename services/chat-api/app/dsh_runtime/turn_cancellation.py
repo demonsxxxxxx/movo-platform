@@ -171,6 +171,7 @@ class TurnCancellationCoordinator:
             )
             return True
 
+        await self._bindings.revoke_turn_credential(str(binding["binding_id"]), message_id=message_id)
         binding = await self._runtime_coordinator.restore(binding)
         cancellation = await self._gateway.cancel(
             CancelSessionRequest(

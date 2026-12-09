@@ -17,22 +17,25 @@ export function createEnterpriseMcpAuth(handoff, { isolationKey, profile }, fetc
   const grant = handoff.grant
   return Object.freeze({
     credentialRef: ENTERPRISE_MCP_CREDENTIAL,
-    async accessToken() {
-      try {
-        const response = await fetchImpl(url, {
-          method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(1800),
-          headers: { authorization: `Bearer ${grant}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ runtime: isolationKey }),
-        })
-        if (!response.ok) {
-          await response.body?.cancel()
-          return undefined
-        }
-        const { access_token: token } = await response.json()
-        return typeof token === 'string' && token.length <= 8192 ? token : undefined
-      } catch {
-        return undefined
-      }
-    },
+    accessToken: () => redeemEnterpriseMcpToken(url, grant, { runtime: isolationKey }, fetchImpl),
   })
+}
+
+export async function redeemEnterpriseMcpToken(url, grant, scope, fetchImpl, signal) {
+  const timeout = AbortSignal.timeout(1800)
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST', redirect: 'error', cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { authorization: `Bearer ${grant}`, 'content-type': 'application/json' },
+      body: JSON.stringify(scope),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      return undefined
+    }
+    const { access_token: token } = await response.json()
+    return typeof token === 'string' && token.length <= 8192 ? token : undefined
+  } catch {
+    return undefined
+  }
 }

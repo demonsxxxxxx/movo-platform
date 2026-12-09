@@ -209,10 +209,24 @@ export class ContainerPluginRuntimePool {
       sendJson(response, 200, result)
       return
     }
+    await this.#forwardRequest(entry, request, response)
+  }
+
+  async forwardJson(entry, request, response, body) {
+    await this.#forwardRequest(entry, request, response, Buffer.from(JSON.stringify(body)))
+  }
+
+  async #forwardRequest(entry, request, response, body) {
+    const headers = { ...request.headers, host: `${entry.host}:${entry.port}`, authorization: `Bearer ${entry.token}` }
+    if (body !== undefined) {
+      delete headers['transfer-encoding']
+      headers['content-type'] = 'application/json; charset=utf-8'
+      headers['content-length'] = String(body.length)
+    }
     await this.#reaper.use(entry, () => new Promise((resolveForward, rejectForward) => {
       const upstream = httpRequest({
         hostname: entry.host, port: entry.port, path: request.url, method: request.method,
-        headers: { ...request.headers, host: `${entry.host}:${entry.port}`, authorization: `Bearer ${entry.token}` },
+        headers,
       }, result => {
         response.writeHead(result.statusCode ?? 502, result.headers)
         result.pipe(response)
@@ -221,7 +235,8 @@ export class ContainerPluginRuntimePool {
       })
       upstream.once('error', error => { entry.unavailable?.(error); rejectForward(error) })
       response.once('close', () => upstream.destroy())
-      request.pipe(upstream)
+      if (body === undefined) request.pipe(upstream)
+      else upstream.end(body)
     }))
   }
 

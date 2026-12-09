@@ -7,6 +7,7 @@ import logging
 from time import monotonic
 from typing import Any
 
+from app.core.config import get_settings
 from app.dsh_runtime.bindings import KernelBindingRepository
 from app.dsh_runtime.credential_lease import ActiveTurnCredentialLease
 from app.dsh_runtime.contracts import ContentBlock, SendMode, SendRequest, TemporalContext
@@ -35,6 +36,7 @@ from app.enterprise_capabilities.evidence import ExecutionEvidenceRepository
 from app.dsh_runtime.image_input import image_content_blocks
 from app.dsh_runtime.personal_inputs import stage_personal_inputs
 from app.knowledge_references.admission import reference_prompt
+from app.services.mcp_turn_credential import McpTurnLogin, issue_turn_handoff
 
 
 logger = logging.getLogger(__name__)
@@ -92,6 +94,7 @@ class DshTurnRunner:
         live_stream: LiveTurnStream,
         turn_context: dict[str, Any] | None = None,
         image_owner_user_id: str | None = None,
+        mcp_login: McpTurnLogin | None = None,
     ) -> None:
         status = "interrupted"
         assistant_text = ""
@@ -123,6 +126,9 @@ class DshTurnRunner:
         )
         try:
             profile = await self._profiles.get(str(binding["profile_version"]))
+            mcp_turn = issue_turn_handoff(
+                get_settings(), mcp_login, binding, profile, request_id, message_id,
+            ) if mcp_login is not None and text.strip() != "/compact" else None
             session_plugins = tuple(dict(item) for item in (*profile.plugins, *profile.deferred_plugins))
             tool_ui = tool_presentations(profile)
             delivery_guard = AuthoritativeDeliveryGuard(
@@ -165,6 +171,7 @@ class DshTurnRunner:
                     content=[ContentBlock(type="text", data={"text": text if text.strip() == "/compact" else text + references + delivery_prompt}), *image_blocks],
                     temporal_context=temporal_context,
                     turn_context=kernel_turn_context(turn_context),
+                    mcp_turn=mcp_turn,
                 )
             )
             credential_lease.start()

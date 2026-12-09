@@ -125,10 +125,10 @@ uses MOVO's separate plugin origin on port `18373`. Do not expose the Runtime
 Host or the internal credential endpoint. If already signed in when the
 feature is enabled, sign out and sign in again to establish a new session.
 
-Deploy the modified chat API and DSH Runtime Host together. Install Connector
-1.0.6 through MOVO's organization plugin management. For the 72 pilot, package
-it with `gatewayUrl` set to the existing `http://10.56.1.72:5200` endpoint in
-`cordis.patch.yml`. Connector 1.0.6 discovers services with `server_list`;
+Deploy the chat API and DSH Runtime Host from the same revision. Install
+[Connector 1.0.6-movo.2](connector-pilot/README.md) through MOVO's organization
+plugin management. Set `gatewayUrl` in `cordis.patch.yml` to the site's approved
+MCP Gateway. Connector 1.0.6 discovers services with `server_list`;
 1.0.4 expects business tools directly in `tools/list` and shows an empty
 catalog when the gateway only advertises its discovery and invocation tools.
 
@@ -153,8 +153,15 @@ permissions. Confirm each gets its own tool catalog and an already-open plugin
 session stops working after MOVO sign-out. Use a permitted read-only tool for
 the invocation check. A successful directory lookup is not a tool invocation
 test. Connector enablement is local to its Host and does not synchronize from
-the desktop. Chat-integrated tool execution and a separate desktop Host are
-outside this standalone rollout.
+the desktop.
+
+In ordinary web chat, the pilot requests a short-lived credential grant tied
+to the active turn. Only the approved organization Connector can redeem it
+during a permitted tool call. This path uses the isolated subprocess Runtime;
+container sandboxes do not receive the grant. Test discovery and a permitted
+read-only invocation from chat, then confirm cancellation and sign-out stop
+subsequent credential redemption. A separate desktop Host is not covered by
+this rollout.
 
 The 72 rollout appends a release-specific source-bind Compose override after the
 existing five Compose files. [The checked-in template](compose.connector-mounted-pilot.yml)

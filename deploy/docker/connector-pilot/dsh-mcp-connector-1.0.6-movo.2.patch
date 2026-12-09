@@ -1,0 +1,85 @@
+diff --git a/package/lib/index.js b/package/lib/index.js
+index ab0db3d..aad1ac6 100644
+--- a/package/lib/index.js
++++ b/package/lib/index.js
+@@ -2217,7 +2217,18 @@ export async function apply(ctx, config) {
+       if (currentRecord && !connectionVisibleInWorkspace(connectionScopes.binding(currentRecord.key), execution ? workspaceIdForAgent(execution.agent) : input.workspaceId)) return { ok: false, message: '企业连接不属于当前工作区' };
+       if (result.detail.catalogUnavailable) return { ok: false, message: '企业服务目录暂无法刷新，请稍后重试；历史目录不代表当前权限' };
+       const current = new Set(state.enterpriseCurrentCatalogItems.map(item => item.serverCode));
+-      return { ...result, detail: { ...result.detail, items: result.detail.items.filter(item => current.has(item.serverCode)).map(item => ({ ...item, connectorId: ENTERPRISE_CONNECTOR_ID })) } };
++      const items = result.detail.items.filter(item => current.has(item.serverCode)).map(item => ({
++        ...item,
++        connectorId: ENTERPRISE_CONNECTOR_ID,
++        localInstalled: Boolean(currentRecord && Object.hasOwn(currentRecord.enterpriseServers ?? {}, item.serverCode)),
++      }));
++      const installed = items.filter(item => item.localInstalled).length;
++      const enabled = items.filter(item => item.localEnabled).length;
++      return {
++        ...result,
++        message: `当前账号可见 ${items.length} 个智享服务；已安装 ${installed} 个，其中已启用 ${enabled} 个。已启用表示本地允许使用，不代表已验证业务调用。`,
++        detail: { ...result.detail, items, connected: enabled > 0 },
++      };
+     },
+ 
+     async invokeEnterpriseTool(input = {}, execution) {
+diff --git a/package/lib/tools.js b/package/lib/tools.js
+index 445b626..ad48d6a 100644
+--- a/package/lib/tools.js
++++ b/package/lib/tools.js
+@@ -155,7 +155,7 @@ export function registerTools(ctx, api) {
+     name: 'mcp_connector_catalog',
+     description:
+       '列出 MCP 连接器市场目录（货架）：已上架的连接器，含名称/厂商/简介/分类/标签，以及是否已连接。' +
+-      '可按分类或关键词过滤。用户说「列出连接器」「有哪些连接器」「连接器市场」时使用。',
++      '可按分类或关键词过滤。只在查市场时使用；市场目录不包含智享，也不是已安装清单。',
+     parameters: {
+       type: 'object',
+       properties: {
+@@ -284,7 +284,7 @@ export function registerTools(ctx, api) {
+ 
+   reg({
+     name: 'mcp_connector_status',
+-    description: '查看全部 MCP 连接的状态：启用状态、连接类型、OAuth 过期时间、是否需要重新授权、最近错误。',
++    description: '查看普通市场和自定义 MCP 的连接状态、授权及最近错误。查询智享或核对全部已安装、已启用的 MCP 时，必须另外调用 mcp_connector_server_list，不能用本工具的空结果判断智享没有安装。',
+     parameters: {
+       type: 'object',
+       properties: {
+@@ -294,7 +294,12 @@ export function registerTools(ctx, api) {
+     },
+     output: statusOutput,
+     async execute(args) {
+-      return api.status(args ?? {});
++      const result = await api.status(args ?? {});
++      if (!result.ok || result.detail?.enterpriseAuth?.configured) return result;
++      return {
++        ...result,
++        message: `普通 MCP：${result.detail?.items?.length ?? 0} 条连接。尚未核对智享，请调用 mcp_connector_server_list；不能据此判断智享未安装。`,
++      };
+     },
+   });
+ 
+@@ -624,10 +629,10 @@ export function registerTools(ctx, api) {
+ 
+   reg({
+     name: 'mcp_connector_server_list',
+-    description: '分页读取并汇总企业网关当前用户可见的服务目录，返回 serverCode、connectorId、connectionKey、本地启用状态及授权工具数；不预取业务工具。connectorId 为 enterprise-gateway，serverCode 用于按服务搜索。',
++    description: '用户问有哪些 MCP 已安装、已连接、已启用，或问智享有哪些服务时，调用此工具核对智享，不要只查市场或 status。返回当前账号可见的智享服务、本地安装和启用状态及授权工具数。用 localInstalled 区分未安装和已安装但停用，用 localEnabled 筛选已启用。查询失败时说明未能核对，不要报 0。serverCode 用于后续按服务搜索。',
+     parameters: noArgs,
+     output: { schema: RESULT_SCHEMA, render(args, value) {
+-      return [{ type: 'text', text: `${value.message}\n${JSON.stringify(value.detail?.items ?? [], null, 2)}` }];
++      return [{ type: 'text', text: value.ok ? `${value.message}\n${JSON.stringify(value.detail?.items ?? [], null, 2)}` : value.message }];
+     } },
+     async execute(args, exec) { return api.enterpriseServices(args ?? {}, exec); },
+   });
+diff --git a/package/package.json b/package/package.json
+index 2d39a5c..0106e6b 100644
+--- a/package/package.json
++++ b/package/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "dsh-mcp-connector",
+-  "version": "1.0.6-movo.1",
++  "version": "1.0.6-movo.2",
+   "description": "DeepSeek Harness MCP Connector: connect servers, search tools across active connections, and troubleshoot discovery. Includes a continuously updated catalog; supports OAuth 2.0 PKCE, API keys, Streamable HTTP/stdio, and mcpServers JSON import.",
+   "type": "module",
+   "main": "lib/index.js",

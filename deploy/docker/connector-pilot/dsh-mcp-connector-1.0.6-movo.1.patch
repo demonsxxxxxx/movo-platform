@@ -1,0 +1,60 @@
+diff --git a/package/lib/index.js b/package/lib/index.js
+index 80bca33..ab0db3d 100644
+--- a/package/lib/index.js
++++ b/package/lib/index.js
+@@ -209,6 +209,8 @@ export async function apply(ctx, config) {
+   try { initialWebServer = ctx.get?.('webServer') ?? ctx.webServer; } catch { initialWebServer = undefined; }
+   let initialEnterpriseAuth;
+   try { initialEnterpriseAuth = ctx.get?.('enterpriseAuth') ?? ctx.enterpriseAuth; } catch { initialEnterpriseAuth = undefined; }
++  // MOVO ordinary chat resolves enterprise identity only during an authorized tool dispatch.
++  const invocationScopedEnterpriseAuth = initialEnterpriseAuth?.invocationScoped === true;
+   const enterpriseCredentials = createEnterpriseCredentialRuntime({
+     credentials: ctx.credentials,
+     enterpriseAuth: initialEnterpriseAuth,
+@@ -3526,8 +3528,8 @@ export async function apply(ctx, config) {
+       scheduleRefresh(grantKey);
+     }
+   }
+-  // Establish the initial source before provisioning persisted enterprise records.
+-  await enterpriseCredentials.refresh();
++  // Persistent UI hosts can check at startup; turn hosts have no active dispatch yet.
++  if (!invocationScopedEnterpriseAuth) await enterpriseCredentials.refresh();
+   for (const [key, record] of state.connections) {
+     if (record.enabled !== false) {
+       const failure = grantFailure(record);
+@@ -3597,11 +3599,11 @@ export async function apply(ctx, config) {
+     try { return await pending; }
+     finally { if (enterpriseCredentialSyncPromise === pending) enterpriseCredentialSyncPromise = null; }
+   }
+-  const enterpriseCredentialInterval = setInterval(
++  const enterpriseCredentialInterval = invocationScopedEnterpriseAuth ? undefined : setInterval(
+     () => { void synchronizeEnterpriseCredentials().catch(error => logger.warn(`enterprise session check failed: ${error.message}`)); },
+     ENTERPRISE_AUTH_POLL_INTERVAL_MS,
+   );
+-  enterpriseCredentialInterval.unref?.();
++  enterpriseCredentialInterval?.unref?.();
+ 
+   // 官方 Host 边界：每个 Agent 在首轮 prompt 组装前安装 schema/lookup/dispatch
+   // restriction；全局 guard 已在 controller 构造时注册，始终作为执行兜底。
+@@ -3636,7 +3638,9 @@ export async function apply(ctx, config) {
+     try {
+       const records = [...state.connections.values()].filter((record) => {
+         const plan = discoveryPlans.get(record.key);
+-        return record.enabled !== false && discoveryDue(plan?.record === record ? plan : null);
++        return record.enabled !== false
++          && (!invocationScopedEnterpriseAuth || record.connectorId !== ENTERPRISE_CONNECTOR_ID)
++          && discoveryDue(plan?.record === record ? plan : null);
+       });
+       let cursor = 0;
+       await Promise.all(Array.from({ length: Math.min(2, records.length) }, async () => {
+diff --git a/package/package.json b/package/package.json
+--- a/package/package.json
++++ b/package/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "dsh-mcp-connector",
+-  "version": "1.0.6",
++  "version": "1.0.6-movo.1",
+   "description": "DeepSeek Harness MCP Connector: connect servers, search tools across active connections, and troubleshoot discovery. Includes a continuously updated catalog; supports OAuth 2.0 PKCE, API keys, Streamable HTTP/stdio, and mcpServers JSON import.",
+   "type": "module",
+   "main": "lib/index.js",

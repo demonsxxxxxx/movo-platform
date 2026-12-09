@@ -320,6 +320,13 @@ class KernelBindingRepository:
         )
         return result.matched_count > 0
 
+    async def revoke_turn_credential(self, binding_id: str, *, message_id: str) -> None:
+        await self._collection.update_one(
+            {"binding_id": binding_id, "current": True, "active_turn.message_id": message_id,
+             "active_turn.status": "running"},
+            {"$set": {"active_turn.credential_cancelled": True}},
+        )
+
     async def finish_turn(self, binding_id: str, *, message_id: str, status: str) -> bool:
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError(f"unsupported terminal turn status: {status}")

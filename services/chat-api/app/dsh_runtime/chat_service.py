@@ -46,6 +46,7 @@ from app.dsh_runtime.turn_recovery import TurnTerminalRecovery
 from app.enterprise_capabilities.evidence import ExecutionEvidenceRepository
 from app.governance.topic_admission import TopicAdmissionService
 from app.dsh_runtime.events.authoritative_delivery import DeliveryStore
+from app.services.mcp_turn_credential import McpTurnLogin
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,7 @@ class DshChatService:
         selected_writing_skill_id: str | None = None,
         selected_skill_id: str | None = None,
         selected_command_id: str | None = None,
+        mcp_login: McpTurnLogin | None = None,
     ) -> PreparedTurn:
         if self._topic_admission is None:
             raise RuntimeError("topic admission is not configured")
@@ -497,6 +499,7 @@ class DshChatService:
                 turn_context=turn_context,
                 image_owner_user_id=user_id,
                 live_stream=live_stream,
+                mcp_login=mcp_login,
             ),
             name=f"dsh-turn:{message_id}",
         )

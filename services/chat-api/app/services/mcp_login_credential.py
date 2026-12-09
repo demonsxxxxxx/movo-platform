@@ -68,22 +68,38 @@ def issue_runtime_credential(settings: Any, session: dict, plugin: dict, profile
     session_id = session["token_id"]
     scope = f"{session_id}:{plugin['installation_id']}:{profile_version}"
     isolation = "mcp-login:" + hmac.digest(_key(settings, b"isolation"), scope.encode(), "sha256").hex()
-    expiry = session["expires_at"]
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    ttl = int(expiry.timestamp()) - int(time.time())
-    if ttl <= 0:
-        raise HTTPException(401, "mcp_login_required")
+    expiry, ttl = session_expiry(session)
     grant = jwt.encode({
-        "aud": GRANT_AUDIENCE, "exp": int(expiry.timestamp()), "sid": session_id,
+        "aud": GRANT_AUDIENCE, "exp": expiry, "sid": session_id,
         "tenant": session["main_id"], "sub": session["user_id"], "plugin": plugin["installation_id"],
         "version": plugin["version"], "profile": profile_version, "runtime": isolation,
     }, _key(settings, b"grant"), algorithm="HS256")
     return isolation, {
         "url": settings.BACKEND_INTERNAL_BASE_URL.rstrip("/") + REDEEM_PATH,
         "grant": grant, "pluginId": plugin["installation_id"], "pluginVersion": plugin["version"],
-        "pluginDigest": plugin.get("archive_digest", ""), "expiresAt": str(int(expiry.timestamp())),
+        "pluginDigest": plugin.get("archive_digest", ""), "expiresAt": str(expiry),
     }, ttl
+
+
+def session_expiry(session: dict) -> tuple[int, int]:
+    expiry = session.get("expires_at")
+    if expiry is None:
+        raise HTTPException(401, "mcp_login_required")
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    expires_at = int(expiry.timestamp())
+    ttl = expires_at - int(time.time())
+    if ttl <= 0:
+        raise HTTPException(401, "mcp_login_required")
+    return expires_at, ttl
+
+
+def open_company_jwt(settings: Any, sid: str, encrypted: str | None) -> str:
+    try:
+        packed = base64.urlsafe_b64decode(encrypted)
+        return AESGCM(_key(settings, b"storage")).decrypt(packed[:12], packed[12:], sid.encode()).decode()
+    except (InvalidTag, binascii.Error, ValueError, TypeError):
+        raise HTTPException(401, "mcp_login_required") from None
 
 
 async def redeem_runtime_credential(settings: Any, grant: str, isolation: str) -> str:
@@ -109,8 +125,4 @@ async def redeem_runtime_credential(settings: Any, grant: str, isolation: str) -
     if not any(approved_connector(settings, p) and p["installation_id"] == claims["plugin"]
                and p["version"] == claims["version"] for p in plugins):
         raise HTTPException(403, "mcp_login_plugin_denied")
-    try:
-        packed = base64.urlsafe_b64decode(session["mcp_company_credential"])
-        return AESGCM(_key(settings, b"storage")).decrypt(packed[:12], packed[12:], claims["sid"].encode()).decode()
-    except (InvalidTag, binascii.Error, ValueError, TypeError):
-        raise HTTPException(401, "mcp_login_required") from None
+    return open_company_jwt(settings, claims["sid"], session["mcp_company_credential"])
