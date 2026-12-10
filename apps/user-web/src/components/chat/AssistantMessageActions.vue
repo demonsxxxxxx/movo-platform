@@ -6,12 +6,13 @@ import { copyTextToClipboard } from '../../utils/copyTextToClipboard'
 import { assistantMessageTime, formatConversationClock, formatFullConversationTime } from '../../utils/conversationTime'
 import { t } from '../../composables/i18n'
 
-const props = defineProps<{ message: ChatMessage; locale: Locale; live: boolean }>()
+const props = defineProps<{ message: ChatMessage; locale: Locale; live: boolean; readOnlySnapshot?: boolean }>()
 const copied = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
 const time = computed(() => props.live ? null : assistantMessageTime(props.message))
 const clock = computed(() => time.value ? formatConversationClock(time.value.value, props.locale) : '')
 const fullTime = computed(() => time.value ? formatFullConversationTime(time.value.value, props.locale) : '')
+const timeLabel = computed(() => props.readOnlySnapshot && fullTime.value ? t('desktopHistory.syncedAt', { time: fullTime.value }) : fullTime.value)
 async function copy() {
   try {
     await copyTextToClipboard(props.message.content)
@@ -31,7 +32,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer) })
       <svg v-if="copied" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
       <svg v-else viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
     </button>
-    <time v-if="clock" :title="fullTime" :datetime="typeof time?.value === 'number' ? new Date(time.value).toISOString() : time?.value">{{ clock }}</time>
+    <time v-if="clock" :title="timeLabel" :aria-label="timeLabel" :datetime="typeof time?.value === 'number' ? new Date(time.value).toISOString() : time?.value">{{ clock }}</time>
   </div>
 </template>
 

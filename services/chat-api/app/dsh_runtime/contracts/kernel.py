@@ -135,6 +135,7 @@ class SendRequest(ContractModel):
     content: list[ContentBlock] = Field(min_length=1)
     temporal_context: TemporalContext | None = None
     turn_context: dict[str, Any] = Field(default_factory=dict)
+    mcp_turn: dict[str, Any] | None = Field(default=None, repr=False, exclude=True)
 
 
 class CancelSessionRequest(ContractModel):

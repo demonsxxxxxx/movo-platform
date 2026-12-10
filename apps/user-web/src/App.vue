@@ -13,7 +13,8 @@ import AppAccountDialogs from './components/AppAccountDialogs.vue'
 import productUiExtension from '@movo-product-extension'
 import AppDesktopNavigation from './components/desktop/AppDesktopNavigation.vue'
 import SessionSnapshotViewer from './components/session/SessionSnapshotViewer.vue'
-import DesktopHistoryPage from './components/session/DesktopHistoryPage.vue'
+import DesktopHistorySidebar from './components/session/DesktopHistorySidebar.vue'
+import DesktopTurnPane from './components/session/DesktopTurnPane.vue'
 import DesktopServerSetup from './components/desktop/DesktopServerSetup.vue'
 import CreateProjectDialog from './components/code/CreateProjectDialog.vue'
 import { capabilities } from './platform'
@@ -34,7 +35,7 @@ import { useAppStartup } from './composables/useAppStartup'
 import { useAppViewState } from './composables/useAppViewState'
 import { useAppAuthState } from './composables/useAppAuthState'
 import { useAppSessionState } from './composables/useAppSessionState'
-import { desktopHistoryPath, useAppNavigation } from './composables/useAppNavigation'
+import { desktopHistoryPath, desktopTurnHref, useAppNavigation } from './composables/useAppNavigation'
 import { listPrivateDesktopTurns } from './api/sessionSnapshots'
 import { useAccountIdentity } from './composables/useAccountIdentity'
 import { useAuthProfileRefresh } from './composables/useAuthProfileRefresh'
@@ -370,6 +371,9 @@ const {
 })
 
 const privateDesktopTurnId = ref(new URLSearchParams(window.location.search).get('desktop-turn'))
+const privateDesktopConversationId = ref<string | null>(null)
+watch(privateDesktopTurnId, () => { privateDesktopConversationId.value = null }, { flush: 'sync' })
+const desktopHistoryExpanded = ref(Boolean(privateDesktopTurnId.value) || window.location.pathname.replace(/\/+$/, '') === desktopHistoryPath)
 const canOpenDesktopHistory = ref(false)
 watch([authToken, getMainId, getUserId], async ([token, , userId], _, onCleanup) => {
   canOpenDesktopHistory.value = false
@@ -385,16 +389,29 @@ watch([authToken, getMainId, getUserId], async ([token, , userId], _, onCleanup)
 }, { immediate: true })
 
 function openDesktopHistory() {
+  desktopHistoryExpanded.value = true
   closeSessionSearch()
-  navigateTo('desktop-history')
+  if (currentView.value !== 'desktop-history') navigateTo('desktop-history')
 }
 
-function closePrivateDesktopTurn() {
-  const url = new URL(window.location.href)
-  url.searchParams.delete('desktop-turn')
-  window.history.replaceState(window.history.state, '', url)
-  privateDesktopTurnId.value = null
+function openDesktopTurn(id: string) {
+  if (currentView.value === 'desktop-history' && privateDesktopTurnId.value === id) return
+  closeSessionSearch()
+  window.history.pushState({}, '', desktopTurnHref(id))
+  currentView.value = 'desktop-history'
+  privateDesktopTurnId.value = id
 }
+
+function handleDesktopHistoryPopState() {
+  handlePopState()
+  privateDesktopTurnId.value = currentView.value === 'desktop-history'
+    ? new URLSearchParams(window.location.search).get('desktop-turn') : null
+  if (currentView.value === 'desktop-history') desktopHistoryExpanded.value = true
+}
+
+watch(currentView, view => {
+  if (view !== 'desktop-history') privateDesktopTurnId.value = null
+})
 
 function startSessionAfterSignIn() {
   startLocalSession({ shouldNavigate: currentView.value !== 'desktop-history' })
@@ -448,7 +465,7 @@ const { handleDesktopServerConnected } = useAppStartup({
   startThemeListener, stopThemeListener, loadSavedUsers, loadUserProfile,
   startLocalSession, refreshUserProfile,
   loadSessions: () => loadSessions(true),
-  handleDocumentClick, handlePopState,
+  handleDocumentClick, handlePopState: handleDesktopHistoryPopState,
   refreshSessionSummaries, refreshSharedSummaries,
 })
 
@@ -614,6 +631,15 @@ const sidebarBindings = useAppSidebarBindings({
           {{ t('desktopHistory.title') }}
         </a>
       </template>
+      <template #after-normal-history>
+        <DesktopHistorySidebar
+          v-if="canOpenDesktopHistory"
+          :key="`${getMainId()}:${getUserId()}`"
+          v-model:expanded="desktopHistoryExpanded"
+          :selected-id="currentView === 'desktop-history' ? (privateDesktopConversationId ?? privateDesktopTurnId) : null"
+          @select="openDesktopTurn"
+        />
+      </template>
     </AppSidebarContent>
 
     <AppMainRegion
@@ -649,9 +675,11 @@ const sidebarBindings = useAppSidebarBindings({
       @usage-back="closeTokenUsagePage"
     >
       <template #desktop-history>
-        <DesktopHistoryPage
-          v-if="!capabilities.isDesktop && authToken && getUserId() && !privateDesktopTurnId"
-          :key="`${getMainId()}:${getUserId()}`"
+        <DesktopTurnPane
+          v-if="!capabilities.isDesktop && authToken && getUserId()"
+          :key="`${getMainId()}:${getUserId()}:${privateDesktopTurnId ?? ''}`"
+          :turn-id="privateDesktopTurnId"
+          @resolve="privateDesktopConversationId = $event"
         />
       </template>
       <template #chat>
@@ -755,14 +783,7 @@ const sidebarBindings = useAppSidebarBindings({
   />
   <DesktopSettingsDialog :open="capabilities.isDesktop && settingsPanelOpen" @close="closeSettingsPanel" />
   <SessionSnapshotViewer
-    v-if="privateDesktopTurnId && authToken && userProfile"
-    :key="`${getMainId()}:${getUserId()}:${privateDesktopTurnId}`"
-    :private-turn-id="privateDesktopTurnId"
-    :close-label="currentView === 'desktop-history' ? t('desktopHistory.back') : undefined"
-    @close="closePrivateDesktopTurn"
-  />
-  <SessionSnapshotViewer
-    v-else-if="pendingSnapshotToken && authToken && userProfile"
+    v-if="pendingSnapshotToken && authToken && userProfile"
     :token="pendingSnapshotToken"
     @close="pendingSnapshotToken = null"
   />

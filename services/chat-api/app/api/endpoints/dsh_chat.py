@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.endpoints.auth import _resolve_session_user
+from app.services.mcp_turn_credential import McpTurnLogin
 from app.api.dsh_access_messages import code_capability_denied
 from app.core.config import get_settings
 from app.core.db import get_db
@@ -211,7 +212,10 @@ async def _start_chat_completions(
     user_message_id: str | None = None,
 ):
     """Internal start helper; trusted context is never part of ChatRequest."""
-    tenant_id, user_id, user = await _identity(authorization)
+    resolved = await _resolve_session_user(authorization if isinstance(authorization, str) else None)
+    user = resolved["user"]
+    tenant_id, user_id = resolve_main_id(resolved["main_id"]), str(user.get("_id") or "")
+    mcp_login = McpTurnLogin.from_session(resolved.get("session") or {})
     try:
         await assert_quota_available(tenant_id, user)
     except QuotaExceededError as exc:
@@ -264,6 +268,7 @@ async def _start_chat_completions(
             selected_skill_id=skill_selection.selected_skill_id,
             selected_command_id=skill_selection.selected_command_id,
             user_message_id=user_message_id,
+            mcp_login=mcp_login,
         )
     except ConversationBusyError as exc:
         raise HTTPException(

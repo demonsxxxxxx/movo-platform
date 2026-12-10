@@ -12,6 +12,7 @@ import { admitSessionBody } from './session-admission.mjs'
 import { PluginArchiveMaterializer } from './plugin-archive-materializer.mjs'
 import { PluginHistoryMaterializer } from './plugin-history-materializer.mjs'
 import { proxyPluginUiSocket, rejectUpgrade } from './plugin-ui-websocket.mjs'
+import { MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export class RuntimeHttpServer {
   #server
@@ -77,6 +78,7 @@ export class RuntimeHttpServer {
       const [, runtimeId, pluginId] = match
       const isolated = this.#isolated.get(runtimeId)
       if (isolated) {
+        if (isolated.runtime?.isolationKey.startsWith(MCP_TURN_PREFIX)) { rejectUpgrade(socket, 404); return }
         const target = this.#isolated.upgradeTarget(isolated, request.url)
         proxyPluginUiSocket(request, socket, head, target)
         return
@@ -134,6 +136,10 @@ export class RuntimeHttpServer {
     }
     if (request.method === 'POST' && parts.join('/') === 'v1/runtimes') {
       const body = await readJson(request)
+      if ((body.mcpTurn !== undefined || body.isolationKey?.startsWith(MCP_TURN_PREFIX)) &&
+          (process.env.MOVO_DSH_PLUGIN_CHILD !== '1' || !body.mcpTurn || body.mcpLogin !== undefined)) {
+        throw new Error('Connector turn Runtimes require the private child control plane')
+      }
       if (body.mcpLogin !== undefined && this.#isolated instanceof ContainerPluginRuntimePool) {
         throw new Error('Connector login POC is only available in the isolated subprocess Runtime')
       }
@@ -170,6 +176,9 @@ export class RuntimeHttpServer {
     const runtimeId = parts[2]
     const isolated = this.#isolated.get(runtimeId)
     if (isolated !== undefined) {
+      if (isolated.runtime?.isolationKey.startsWith(MCP_TURN_PREFIX)) {
+        return sendJson(response, 404, { error: { code: 'not_found' } })
+      }
       if (request.method === 'DELETE' && parts.length === 3) {
         await this.#isolated.dispose(runtimeId, { purge: query.get('purge') === '1' })
         return sendJson(response, 200, { disposed: true })
@@ -177,6 +186,23 @@ export class RuntimeHttpServer {
       if (request.method === 'POST' && parts[3] === 'sessions' && parts.length === 4) {
         const body = await admitSessionBody(await readJson(request), this.#seedSource())
         return sendJson(response, 201, await this.#isolated.createSession(isolated, body))
+      }
+      if (request.method === 'POST' && parts[3] === 'sessions' && parts.length === 6 &&
+          this.#isolated instanceof IsolatedPluginRuntimePool) {
+        const sessionId = decodeURIComponent(parts[4])
+        if (parts[5] === 'send') return await this.#isolated.forwardTurn(isolated, sessionId, request, response)
+        if (parts[5] === 'cancel') this.#isolated.releaseTurn(isolated, sessionId)
+      }
+      if (request.method === 'POST' && parts[3] === 'sessions' && parts[5] === 'send' &&
+          this.#isolated instanceof ContainerPluginRuntimePool) {
+        const body = await readJson(request)
+        delete body.mcpTurn
+        delete body.mcpTurnRoute
+        return await this.#isolated.forwardJson(isolated, request, response, body)
+      }
+      if (request.method === 'DELETE' && parts[3] === 'sessions' && parts.length === 5 &&
+          this.#isolated instanceof IsolatedPluginRuntimePool) {
+        this.#isolated.releaseTurn(isolated, decodeURIComponent(parts[4]))
       }
       return await this.#isolated.forward(isolated, request, response)
     }
@@ -186,6 +212,10 @@ export class RuntimeHttpServer {
     }
     const runtime = this.#manager.get(runtimeId)
     if (request.method === 'GET' && parts.length === 3) return sendJson(response, 200, this.#manager.describe(runtime))
+    if (runtime.isolationKey.startsWith(MCP_TURN_PREFIX) && !(
+      request.method === 'POST' && ((parts[3] === 'trusted-session' && parts.length === 4) ||
+        (parts[3] === 'sessions' && parts[5] === 'connector-tool' && parts.length === 6))
+    )) return sendJson(response, 404, { error: { code: 'not_found' } })
     if (request.method === 'POST' && parts[3] === 'plugin-history' && parts[4] === 'hydrate' && parts.length === 5) {
       const body = await readJson(request)
       if (runtime.isolationKey !== `tenant:${body.tenantId}:profile:${body.targetProfileVersion}`) {
@@ -247,6 +277,14 @@ export class RuntimeHttpServer {
     }
     if (parts[3] === 'sessions' && parts[4] !== undefined) {
       const sessionId = decodeURIComponent(parts[4])
+      if (request.method === 'POST' && parts[5] === 'connector-tool' && parts.length === 6 &&
+          process.env.MOVO_DSH_PLUGIN_CHILD === '1' && runtime.isolationKey.startsWith(MCP_TURN_PREFIX)) {
+        const closed = new AbortController()
+        response.once('close', () => closed.abort())
+        const { name, args } = await readJson(request)
+        const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(120_000)])
+        return sendJson(response, 200, { value: await runtime.callConnectorTool(sessionId, name, args, signal) })
+      }
       if (request.method === 'POST' && parts[5] === 'deferred-tool' && parts.length === 6 &&
           process.env.MOVO_DSH_PLUGIN_CHILD === '1' && runtime.isolationKey.startsWith(DEFERRED_PLUGIN_PREFIX)) {
         const controller = new AbortController()
@@ -272,7 +310,9 @@ export class RuntimeHttpServer {
         return sendJson(response, 200, await runtime.resumeSession(sessionId, body.cursorFloor ?? 0))
       }
       if (request.method === 'POST' && parts[5] === 'send') {
-        return sendJson(response, 202, await runtime.send({ sessionId, ...await readJson(request) }))
+        const { sessionId: _unused, mcpTurnRoute, ...body } = await readJson(request)
+        const route = process.env.MOVO_DSH_PLUGIN_CHILD === '1' && process.connected ? mcpTurnRoute : undefined
+        return sendJson(response, 202, await runtime.send({ ...body, sessionId, mcpTurnRoute: route }))
       }
       if (request.method === 'POST' && parts[5] === 'compact' && parts.length === 6) {
         return sendJson(response, 202, await runtime.compact(sessionId))

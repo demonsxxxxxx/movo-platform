@@ -8,6 +8,7 @@ import { activityOutcome, activityStateMessageKey } from '../domain/activityPres
 import { commandStatusLabelKey, toolActionLabelKey, toolCallSummary, toolDisplayName } from '../domain/repeatedToolCalls'
 import { failureMessageKey } from '../domain/failureMessage'
 import { localizedInternalToolLabel } from '../domain/internalToolLabels'
+import { desktopToolSummary } from '../stores/desktopTranscriptExecution'
 import type { ExecutionStateV3 } from '../domain/model'
 
 const props = withDefaults(defineProps<{ item: ExecutionItemV3; active?: boolean; runStatus?: ExecutionStateV3['runStatus'] }>(), {
@@ -44,6 +45,7 @@ const text = computed(() => {
     return String(payload.label || '')
   }
   if (props.item.kind === 'tool') {
+    if (payload.desktopSummary) return t('execution.v3.tool_call_named', { name: localizedInternalToolLabel(payload.name, payload.name) })
     const commandLabel = commandStatusLabelKey(props.item)
     if (commandLabel) return t(commandLabel)
     const name = localizedInternalToolLabel(payload.name, toolDisplayName(props.item))
@@ -51,6 +53,10 @@ const text = computed(() => {
   }
   if (props.item.kind === 'subagent') return String(payload.goal || payload.summary || '')
   if (props.item.kind === 'approval') {
+    if (payload.source === 'desktop-transcript') {
+      const name = localizedInternalToolLabel(payload.tool_name, payload.tool_name)
+      return [name, t(`desktopHistory.${payload.decision}`)].filter(Boolean).join(' · ')
+    }
     if (['dsh', 'dsh-local', 'askai-approval'].includes(String(payload.source || ''))) {
       const name = localizedInternalToolLabel(payload.tool_name, payload.display_name)
       return name ? t('approval.timeline_pending', { name }) : t('ui.permission_required')
@@ -65,7 +71,7 @@ const text = computed(() => {
   }
   return ''
 })
-const detail = computed(() => props.item.kind === 'tool' ? toolCallSummary(props.item) : '')
+const detail = computed(() => props.item.kind === 'tool' ? desktopToolSummary(props.item) || toolCallSummary(props.item) : '')
 </script>
 
 <template>

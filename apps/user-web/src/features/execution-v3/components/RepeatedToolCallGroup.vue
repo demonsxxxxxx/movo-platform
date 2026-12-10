@@ -4,6 +4,7 @@ import type { ExecutionItemV3 } from '../domain/model'
 import { commandStatusLabelKey, groupToolCapability, toolActionLabelKey, toolCallSummary, toolName } from '../domain/repeatedToolCalls'
 import { t } from '../../../composables/i18n'
 import { localizedInternalToolLabel } from '../domain/internalToolLabels'
+import { desktopToolSummary } from '../stores/desktopTranscriptExecution'
 import type { ExecutionStateV3 } from '../domain/model'
 import ActivityIcon from './ActivityIcon.vue'
 import ToolErrorDetails from './ToolErrorDetails.vue'
@@ -15,6 +16,10 @@ const showsProgress = computed(() => isRunning.value)
 const activeTool = computed(() => [...props.items].reverse().find(item => item.status === 'running'))
 const groupIconCategory = computed(() => groupToolCapability(props.items))
 const localizedToolName = (item: ExecutionItemV3) => localizedInternalToolLabel(item.payload?.name, toolName(item))
+function activityName(item: ExecutionItemV3) {
+  const commandLabel = item.payload.desktopSummary ? null : commandStatusLabelKey(item)
+  return commandLabel ? t(commandLabel) : localizedToolName(item)
+}
 const label = computed(() => {
   if (!activeTool.value) return showsProgress.value ? t('execution.v3.tool_group_waiting') : t(groupIconCategory.value)
   const summary = toolCallSummary(activeTool.value)
@@ -39,8 +44,8 @@ function syncExpanded(event: Event) {
     <ol>
       <li v-for="item in items" :key="item.id" :class="`status-${item.status}`">
         <ActivityIcon :category="toolActionLabelKey(item)" kind="tool" />
-        <span class="tool-call-name">{{ commandStatusLabelKey(item) ? t(commandStatusLabelKey(item)!) : localizedToolName(item) }}</span>
-        <span class="tool-call-summary">{{ toolCallSummary(item) || t(item.status === 'running' ? 'execution.v3.processing' : 'execution.v3.tool_call_completed') }}</span>
+        <span class="tool-call-name">{{ activityName(item) }}</span>
+        <span class="tool-call-summary">{{ desktopToolSummary(item) || toolCallSummary(item) || t(item.status === 'running' ? 'execution.v3.processing' : 'execution.v3.tool_call_completed') }}</span>
         <ToolErrorDetails v-if="item.status === 'failed' && item.payload?.error" :error="String(item.payload.error)" />
       </li>
     </ol>

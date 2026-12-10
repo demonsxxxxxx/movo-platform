@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { dirname, resolve } from 'node:path'
@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 
 import { pluginUserHome } from './plugin-user-home.mjs'
 import { SharedOperation } from './shared-operation.mjs'
+import { matchesTurnConnector, validateMcpTurn } from './enterprise-mcp-turn.mjs'
+import { readJson, sendJson } from './http-utils.mjs'
 
 const HOST_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), 'host.mjs')
 const READY_EVENT = 'askai-dsh-runtime-ready'
@@ -66,13 +68,14 @@ function waitForReady(child) {
   })
 }
 
-function requestJson(port, token, method, path, body) {
+function requestJson(port, token, method, path, body, signal) {
   return new Promise((resolveRequest, rejectRequest) => {
     const request = httpRequest({
-      hostname: '127.0.0.1', port, path, method,
+      hostname: '127.0.0.1', port, path, method, signal,
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     }, response => {
       let text = ''
+      response.on('error', rejectRequest)
       response.on('data', chunk => { text += String(chunk) })
       response.on('end', () => {
         let result
@@ -103,14 +106,15 @@ export class IsolatedPluginRuntimePool {
     const home = pluginUserHome(this.storageRoot, body)
     await mkdir(home, { recursive: true })
     const child = spawn(process.execPath, [HOST_ENTRY, '--host', '127.0.0.1', '--port', '0', '--storage-root', this.storageRoot], {
-      env: pluginChildEnvironment(token, home), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+      env: pluginChildEnvironment(token, home), stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
     })
     let port
     try {
       port = await waitForReady(child)
       const created = await requestJson(port, token, 'POST', '/v1/runtimes', body)
       const runtime = await requestJson(port, token, 'GET', `/v1/runtimes/${created.runtimeId}`)
-      const entry = { child, port, token, runtime }
+      const entry = { child, port, token, runtime, profile: body.modelProfile, tenantId: body.tenantId, turns: new Map() }
+      child.on('message', message => this.#onConnectorMessage(entry, message))
       child.stdout.on('data', () => {})
       child.stderr.on('data', () => {})
       this.#byRuntime.set(runtime.runtimeId, entry)
@@ -124,6 +128,7 @@ export class IsolatedPluginRuntimePool {
       }
       child.once('exit', () => {
         clearTimeout(entry.expiry)
+        for (const turn of entry.turns.values()) this.#closeTurn(turn)
         this.#byRuntime.delete(runtime.runtimeId)
         this.#byIsolation.delete(body.isolationKey)
       })
@@ -153,6 +158,91 @@ export class IsolatedPluginRuntimePool {
   async createSession(entry, body) {
     return await requestJson(entry.port, entry.token, 'POST',
       `/v1/runtimes/${entry.runtime.runtimeId}/trusted-session`, body)
+  }
+
+  async forwardTurn(entry, sessionId, request, response) {
+    const path = `/v1/runtimes/${entry.runtime.runtimeId}/sessions/${encodeURIComponent(sessionId)}/send`
+    const { mcpTurn, mcpTurnRoute: _unused, ...body } = await readJson(request)
+    if (!mcpTurn) return sendJson(response, 202, await requestJson(entry.port, entry.token, 'POST', path, body))
+    if (mcpTurn.parentRuntimeId !== entry.runtime.runtimeId || mcpTurn.parentSessionId !== sessionId) {
+      throw new Error('Connector turn does not match the chat Runtime and Session')
+    }
+    const plugin = validateMcpTurn(mcpTurn, body.requestId, entry.profile)
+    if (entry.turns.has(sessionId)) throw new Error('A Connector turn is already active in this Session')
+    const turn = { handoff: mcpTurn, plugin, requestId: body.requestId, stop: new AbortController(), calls: new Map(), tail: Promise.resolve() }
+    entry.turns.set(sessionId, turn)
+    turn.expiry = setTimeout(() => this.releaseTurn(entry, sessionId, turn.requestId),
+      Math.max(0, mcpTurn.expiresAt * 1000 - Date.now()))
+    turn.expiry.unref()
+    try {
+      sendJson(response, 202, await requestJson(entry.port, entry.token, 'POST', path, {
+        ...body, mcpTurnRoute: { pluginId: mcpTurn.pluginId, pluginVersion: mcpTurn.pluginVersion,
+          pluginDigest: mcpTurn.pluginDigest, tools: mcpTurn.tools },
+      }))
+    } catch (error) {
+      this.releaseTurn(entry, sessionId, turn.requestId)
+      throw error
+    }
+  }
+
+  releaseTurn(entry, sessionId, requestId) {
+    const turn = entry.turns.get(sessionId)
+    if (turn && (!requestId || turn.requestId === requestId)) {
+      entry.turns.delete(sessionId)
+      this.#closeTurn(turn)
+    }
+  }
+
+  #closeTurn(turn) {
+    clearTimeout(turn.expiry)
+    turn.stop.abort()
+    void turn.tail.finally(async () => {
+      if (turn.runtime) await this.dispose(turn.runtime.runtimeId, { purge: true }).catch(() => {})
+    })
+  }
+
+  #onConnectorMessage(entry, message) {
+    if (message?.type === 'movo-mcp-turn-end' && typeof message.requestId === 'string') {
+      this.releaseTurn(entry, message.sessionId, message.requestId)
+      return
+    }
+    const turn = entry.turns.get(message?.sessionId)
+    if (message?.type === 'movo-mcp-turn-abort' && turn && turn.requestId === message.requestId) {
+      turn.calls.get(message.id)?.abort()
+      return
+    }
+    if (message?.type !== 'movo-mcp-turn-call' || typeof message.id !== 'string') return
+    const reply = result => {
+      if (entry.child.connected) entry.child.send({ type: 'movo-mcp-turn-result', id: message.id, ...result }, () => {})
+    }
+    if (!turn || turn.requestId !== message.requestId || !turn.handoff.tools.includes(message.name) ||
+        turn.calls.has(message.id) || turn.calls.size >= 16) {
+      reply({ failed: true })
+      return
+    }
+    const cancel = new AbortController()
+    turn.calls.set(message.id, cancel)
+    const signal = AbortSignal.any([cancel.signal, turn.stop.signal])
+    turn.tail = turn.tail.then(async () => {
+      signal.throwIfAborted()
+      if (!turn.runtime) {
+        const { runtimePlacement, deferredPlugins, skillProfile, toolProfile, ...profile } = entry.profile
+        if (!matchesTurnConnector(turn.plugin, turn.handoff)) throw new Error('Connector turn profile changed')
+        turn.runtime = await this.create({ tenantId: entry.tenantId, isolationKey: turn.handoff.isolationKey,
+          profileVersion: profile.profileVersion, modelProfile: { ...profile, plugins: [turn.plugin] },
+          mcpTurn: turn.handoff })
+        const child = this.get(turn.runtime.runtimeId)
+        turn.sessionId = randomUUID()
+        await this.createSession(child, { sessionId: turn.sessionId })
+      }
+      signal.throwIfAborted()
+      const child = this.get(turn.runtime.runtimeId)
+      const result = await requestJson(child.port, child.token, 'POST',
+        `/v1/runtimes/${child.runtime.runtimeId}/sessions/${turn.sessionId}/connector-tool`,
+        { name: message.name, args: message.args }, signal)
+      signal.throwIfAborted()
+      reply({ result: result.value })
+    }).catch(() => reply({ failed: true })).finally(() => turn.calls.delete(message.id))
   }
 
   async forward(entry, request, response) {
@@ -186,6 +276,7 @@ export class IsolatedPluginRuntimePool {
     this.#byRuntime.delete(runtimeId)
     this.#byIsolation.delete(entry.runtime.isolationKey)
     clearTimeout(entry.expiry)
+    for (const [sessionId] of entry.turns) this.releaseTurn(entry, sessionId)
     try { await requestJson(entry.port, entry.token, 'DELETE', `/v1/runtimes/${runtimeId}${purge ? '?purge=1' : ''}`) }
     finally { entry.child.kill('SIGTERM') }
   }

@@ -264,6 +264,7 @@ class DshAgentKernelGateway(AgentKernelContract):
                     temporal_context.model_dump(mode="json")
                 ),
                 "turnContext": request.turn_context,
+                **({"mcpTurn": request.mcp_turn} if not native_compact and request.mcp_turn else {}),
             },
         )
         return self._required_text(response, "messageId")

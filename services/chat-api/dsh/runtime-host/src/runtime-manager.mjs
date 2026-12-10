@@ -4,6 +4,7 @@ import { KernelRuntime } from './kernel-runtime.mjs'
 import { normalizeModelProfile } from './model-profile.mjs'
 import { SharedOperation } from './shared-operation.mjs'
 import { createEnterpriseMcpAuth } from './enterprise-mcp-login.mjs'
+import { createMcpTurnAuth, MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export class RuntimeManager {
   #runtimes = new Map()
@@ -26,7 +27,7 @@ export class RuntimeManager {
     return this.#creation.run(body.isolationKey, () => this.#create(body, options))
   }
 
-  async #create({ isolationKey, profileVersion, modelProfile, mcpLogin }, options = {}) {
+  async #create({ isolationKey, profileVersion, modelProfile, mcpLogin, mcpTurn }, options = {}) {
     if (this.#isolationOwners.has(isolationKey)) {
       throw new Error(`isolation key already has a runtime: ${isolationKey}`)
     }
@@ -38,7 +39,8 @@ export class RuntimeManager {
       profileVersion,
       storageRoot: this.storageRoot,
       modelProfile: profile,
-      enterpriseAuth: createEnterpriseMcpAuth(mcpLogin, { isolationKey, profile }),
+      enterpriseAuth: mcpTurn === undefined ? createEnterpriseMcpAuth(mcpLogin, { isolationKey, profile })
+        : createMcpTurnAuth(mcpTurn, { isolationKey, profile }),
       invokeDeferredTool: options.invokeDeferredTool,
     })
     await runtime.start()
@@ -73,8 +75,9 @@ export class RuntimeManager {
 
   async dispose(runtimeId, { purge = false } = {}) {
     const runtime = this.get(runtimeId)
-    if (purge && !runtime.isolationKey.startsWith('plugin-install-validation:')) {
-      throw new Error('only plugin validation runtimes may be purged')
+    if (purge && !runtime.isolationKey.startsWith('plugin-install-validation:') &&
+        !runtime.isolationKey.startsWith(MCP_TURN_PREFIX)) {
+      throw new Error('only temporary plugin runtimes may be purged')
     }
     this.#runtimes.delete(runtimeId)
     this.#isolationOwners.delete(runtime.isolationKey)

@@ -56,7 +56,7 @@ export function useAppStartup(options: Options) {
     options.captureSnapshotToken()
     window.addEventListener(AUTH_EXPIRED_EVENT, options.handleAuthExpired)
     options.startThemeListener()
-    options.currentView.value = resolveViewFromPath(window.location.pathname)
+    options.currentView.value = resolveViewFromPath(window.location.pathname, window.location.search)
     let serverConfigured = !capabilities.isDesktop
     let storedSettings = null
     try {

@@ -1,8 +1,16 @@
 # DSH MCP Connector changes for the MOVO pilot
 
-The 72 pilot uses Connector **1.0.6**. Start with the approved 1.0.6 archive,
-set the `mcp-connector` entry's `config.gatewayUrl` in `cordis.patch.yml` to
-the pilot MCP Gateway, and repack it without changing the package layout.
+The 72 pilot uses Connector **1.0.6-movo.2**. Start with an approved 1.0.6
+archive unpacked into a `package/` directory. From its parent directory,
+apply `dsh-mcp-connector-1.0.6-movo.1.patch` and then
+`dsh-mcp-connector-1.0.6-movo.2.patch`, checking each patch with
+`git apply --check` before applying it. The first patch makes credential
+lookup work inside an authorized chat turn; the second distinguishes the
+Gateway's live catalog from locally installed and enabled services.
+
+Set the package version to `1.0.6-movo.2` and the `mcp-connector` entry's
+`config.gatewayUrl` in `cordis.patch.yml` to the pilot MCP Gateway. Repack it
+without changing the package layout.
 Register the resulting archive in MOVO and set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST`
 to the digest of that exact archive. See [the pilot guide](../ENTERPRISE_IDENTITY_PILOT.md)
 for the 72 Gateway address, upgrade checks, and rollback.

@@ -136,3 +136,52 @@ test('transient startup refusal retains the relay lease after the child becomes 
     if (child.listening) await new Promise(resolve => child.close(resolve))
   }
 })
+
+test('container Runtime can forward a filtered turn body with the scoped token', async t => {
+  const child = createServer(async (request, response) => {
+    if (request.url === '/health') return response.end(JSON.stringify({ ok: true, kernel: 'dsh' }))
+    if (!request.url.endsWith('/send')) return response.end(JSON.stringify({ runtimeId: 'runtime-1' }))
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = Buffer.concat(chunks)
+    response.writeHead(202)
+    response.end(JSON.stringify({
+      body: JSON.parse(body),
+      auth: request.headers.authorization,
+      length: Number(request.headers['content-length']),
+      size: body.length,
+    }))
+  })
+  const listen = async server => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => new Promise(resolve => server.close(resolve)))
+    return `http://127.0.0.1:${server.address().port}`
+  }
+  await listen(child)
+  const manager = createServer((request, response) => response.end(JSON.stringify(request.method === 'POST' ? {
+    lease_id: 'a'.repeat(32), host: '127.0.0.1', port: child.address().port, token: 'scoped-token',
+  } : { disposed: true })))
+  const pool = new ContainerPluginRuntimePool({ managerUrl: await listen(manager), managerToken: 'manager-token' })
+  try {
+    const runtime = await pool.create({ isolationKey: 'test', profileVersion: 'test' })
+    const front = createServer(async (request, response) => {
+      for await (const _ of request) { /* original body has already been read */ }
+      try {
+        await pool.forwardJson(pool.get(runtime.runtimeId), request, response, { text: '你好' })
+      } catch {
+        response.writeHead(500).end()
+      }
+    })
+    const base = await listen(front)
+    const result = await fetch(`${base}/v1/runtimes/runtime-1/sessions/test/send`, {
+      method: 'POST', body: JSON.stringify({ text: '你好', internal: 'removed' }),
+    })
+    assert.equal(result.status, 202)
+    const forwarded = await result.json()
+    assert.deepEqual(forwarded.body, { text: '你好' })
+    assert.equal(forwarded.length, forwarded.size)
+    assert.equal(forwarded.auth, 'Bearer scoped-token')
+  } finally {
+    await pool.disposeAll()
+  }
+})
