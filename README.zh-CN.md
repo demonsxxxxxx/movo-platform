@@ -174,6 +174,8 @@ http://localhost:3000/admin/setup
 
 如果在离线环境或仅限局域网的环境中部署，请参阅[受限网络部署与初始化排查](deploy/RESTRICTED_NETWORKS.md)。
 
+需要在另一台数据机上单独部署 MongoDB 和 Redis 时，请参阅[外置 MongoDB / Redis 部署脚本](deploy/docker/external-datastores/README.md)。
+
 初始化完成后：
 
 | 入口 | 默认地址 | 用途 |
