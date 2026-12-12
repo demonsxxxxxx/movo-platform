@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.api.routes.knowledge_settings import get_effective_knowledge_settings, get_effective_parse_settings
 from app.repositories.org_user_repository import find_account_by_username
+from app.services.document_callbacks import claim_parse_output, project_callback
 from app.services.knowledge_storage import get_storage_service
 from app.services.knowledge_preview_stream import preview_response
 from app.services.personal_knowledge_lifecycle import (
@@ -503,7 +504,7 @@ async def _knowledge_settings_snapshot(main_id: str) -> dict[str, Any]:
     return await get_effective_knowledge_settings(main_id, include_secrets=True)
 
 
-def _request_document_index(doc: dict[str, Any], config: dict[str, Any]) -> str:
+def _request_document_index(doc: dict[str, Any], config: dict[str, Any], *, parse_job: str = "") -> str:
     document_id = str(doc.get("_id") or "")
     base_url = str(settings.document_processing_base_url or "").rstrip("/")
     if not base_url:
@@ -525,6 +526,7 @@ def _request_document_index(doc: dict[str, Any], config: dict[str, Any]) -> str:
         f"{base_url}/api/jobs/document-index",
         data=data,
         headers={
+            **({"X-Movo-Parse-Job": parse_job} if parse_job else {}),
             "Authorization": f"Bearer {settings.document_processing_service_token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -1253,6 +1255,39 @@ async def preview_conversion_callback(
     return {"success": True}
 
 
+async def _activate_index(db, doc: dict[str, Any], now: datetime) -> None:
+    document_id = str(doc["_id"])
+    if is_personal_document(doc):
+        activated, previous_document_id = await activate_indexed_document(db, doc, updated_at=now)
+        if not activated:
+            current = await db.knowledge_resources.find_one({
+                "_id": str(doc.get("resource_id") or ""),
+                "main_id": str(doc.get("main_id") or "default"),
+                "deleted_at": None,
+            }) or {}
+            if str(current.get("active_document_id") or "") != document_id:
+                await _soft_delete_document(
+                    doc, main_id=str(doc.get("main_id") or "default"),
+                    updated_by=str(doc.get("owner_user_id") or ""),
+                )
+        elif previous_document_id and previous_document_id != document_id:
+            previous = await db[COLLECTION].find_one({
+                "_id": previous_document_id, "main_id": str(doc.get("main_id") or "default"), "deleted_at": None,
+            })
+            if previous:
+                await _soft_delete_document(
+                    previous, main_id=str(doc.get("main_id") or "default"),
+                    updated_by=str(doc.get("owner_user_id") or ""),
+                )
+
+
+async def _project_callback(db, document_id, kind, payload):
+    return await project_callback(
+        db, document_id, kind, payload.jobId, payload.status, update_resource=update_current_resource,
+        activate=_activate_index, settings_for=_knowledge_settings_snapshot, submit_index=_request_document_index,
+    )
+
+
 @router.post("/{document_id}/parse-callback")
 async def document_parse_callback(
     document_id: str,
@@ -1273,7 +1308,7 @@ async def document_parse_callback(
     if doc.get("parse_status") in {"succeeded", "failed"}:
         if doc["parse_status"] != payload.status:
             raise HTTPException(status_code=409, detail="Document outcome already settled")
-        return {"success": True}
+        return await _project_callback(db, document_id, "parse", payload)
 
     now = _now()
     if payload.status == "failed":
@@ -1283,6 +1318,7 @@ async def document_parse_callback(
                 "$set": {
                     "status": "failed",
                     "parse_status": "failed",
+                    "parse_projection_pending": payload.jobId,
                     "chunk_status": "failed",
                     "parse_error": payload.error[:2000],
                     "parse_updated_at": now,
@@ -1292,10 +1328,7 @@ async def document_parse_callback(
         )
         if not settled.matched_count:
             raise HTTPException(status_code=409, detail="Document outcome changed")
-        await update_current_resource(
-            db, doc, {"status": "failed", "error": payload.error[:2000], "updated_at": now},
-        )
-        return {"success": True}
+        return await _project_callback(db, document_id, "parse", payload)
 
     default_chunks_key = payload.chunksKey
     raw_chunks_key = payload.rawChunksKey or default_chunks_key
@@ -1312,7 +1345,6 @@ async def document_parse_callback(
     if not raw_chunks and rag_chunks_key == raw_chunks_key:
         raw_chunks = rag_chunks
 
-    await db[CHUNK_COLLECTION].delete_many({"document_id": document_id, "main_id": str(doc.get("main_id") or "default")})
     rows: list[dict[str, Any]] = []
 
     def append_rows(chunks: list[Any], stage: str) -> None:
@@ -1356,17 +1388,20 @@ async def document_parse_callback(
 
     append_rows(raw_chunks, "raw")
     append_rows(rag_chunks, "rag")
+    target = await claim_parse_output(db[COLLECTION], document_id, payload.jobId)
+    await db[CHUNK_COLLECTION].delete_many({"document_id": document_id, "main_id": str(doc.get("main_id") or "default")})
     if rows:
         await db[CHUNK_COLLECTION].insert_many(rows, ordered=False)
     rag_count = sum(1 for row in rows if row.get("chunk_stage") == "rag")
     raw_count = sum(1 for row in rows if row.get("chunk_stage") == "raw")
 
     settled = await db[COLLECTION].update_one(
-        {"_id": document_id, "parse_job_id": payload.jobId, "deleted_at": None, "parse_status": {"$nin": ["succeeded", "failed"]}},
+        target,
         {
             "$set": {
                 "status": "parsed",
                 "parse_status": "succeeded",
+                "parse_projection_pending": payload.jobId,
                 "chunk_status": "succeeded",
                 "parse_error": "",
                 "parse_updated_at": now,
@@ -1390,45 +1425,7 @@ async def document_parse_callback(
     )
     if not settled.matched_count:
         raise HTTPException(status_code=409, detail="Document outcome changed")
-    await update_current_resource(
-        db, doc, {"status": "parsed", "error": "", "updated_at": now},
-    )
-    config = await _knowledge_settings_snapshot(str(doc.get("main_id") or "default"))
-    if bool((config.get("index") or {}).get("autoIndexAfterParse", True)) and rag_count > 0:
-        index_doc = {
-            **doc,
-            "rag_chunk_count": rag_count,
-            "chunk_count": rag_count,
-        }
-        try:
-            index_job_id = _request_document_index(index_doc, config)
-        except Exception as exc:
-            await db[COLLECTION].update_one(
-                {"_id": document_id, "deleted_at": None},
-                {
-                    "$set": {
-                        "index_status": "failed",
-                        "index_error": str(exc)[:2000],
-                        "updated_at": _now(),
-                    }
-                },
-            )
-            await update_current_resource(
-                db, doc, {"status": "failed", "error": str(exc)[:2000], "updated_at": _now()},
-            )
-        else:
-            await db[COLLECTION].update_one(
-                {"_id": document_id, "deleted_at": None},
-                {
-                    "$set": {
-                        "index_status": "queued",
-                        "index_job_id": index_job_id,
-                        "index_error": "",
-                        "updated_at": _now(),
-                    }
-                },
-            )
-    return {"success": True}
+    return await _project_callback(db, document_id, "parse", payload)
 
 
 @router.post("/{document_id}/index-callback")
@@ -1451,7 +1448,7 @@ async def document_index_callback(
     if doc.get("index_status") in {"succeeded", "failed"}:
         if doc["index_status"] != payload.status:
             raise HTTPException(status_code=409, detail="Document outcome already settled")
-        return {"success": True}
+        return await _project_callback(db, document_id, "index", payload)
 
     now = _now()
     if payload.status == "failed":
@@ -1461,6 +1458,7 @@ async def document_index_callback(
                 "$set": {
                     "status": "parsed",
                     "index_status": "failed",
+                    "index_projection_pending": payload.jobId,
                     "index_error": payload.error[:2000],
                     "updated_at": now,
                 }
@@ -1468,10 +1466,7 @@ async def document_index_callback(
         )
         if not settled.matched_count:
             raise HTTPException(status_code=409, detail="Document outcome changed")
-        await update_current_resource(
-            db, doc, {"status": "failed", "error": payload.error[:2000], "updated_at": now},
-        )
-        return {"success": True}
+        return await _project_callback(db, document_id, "index", payload)
 
     settled = await db[COLLECTION].update_one(
         {"_id": document_id, "index_job_id": payload.jobId, "deleted_at": None, "index_status": {"$nin": ["succeeded", "failed"]}},
@@ -1479,6 +1474,7 @@ async def document_index_callback(
             "$set": {
                 "status": "indexed",
                 "index_status": "succeeded",
+                "index_projection_pending": payload.jobId,
                 "index_error": "",
                 "indexed_chunk_count": int(payload.indexedChunkCount or 0),
                 "indexed_at": now,
@@ -1490,29 +1486,7 @@ async def document_index_callback(
     )
     if not settled.matched_count:
         raise HTTPException(status_code=409, detail="Document outcome changed")
-    if is_personal_document(doc):
-        activated, previous_document_id = await activate_indexed_document(db, doc, updated_at=now)
-        if not activated:
-            current = await db.knowledge_resources.find_one({
-                "_id": str(doc.get("resource_id") or ""),
-                "main_id": str(doc.get("main_id") or "default"),
-                "deleted_at": None,
-            }) or {}
-            if str(current.get("active_document_id") or "") != document_id:
-                await _soft_delete_document(
-                    doc, main_id=str(doc.get("main_id") or "default"),
-                    updated_by=str(doc.get("owner_user_id") or ""),
-                )
-        elif previous_document_id and previous_document_id != document_id:
-            previous = await db[COLLECTION].find_one({
-                "_id": previous_document_id, "main_id": str(doc.get("main_id") or "default"), "deleted_at": None,
-            })
-            if previous:
-                await _soft_delete_document(
-                    previous, main_id=str(doc.get("main_id") or "default"),
-                    updated_by=str(doc.get("owner_user_id") or ""),
-                )
-    return {"success": True}
+    return await _project_callback(db, document_id, "index", payload)
 
 
 @router.post("/{document_id}/retry-index")

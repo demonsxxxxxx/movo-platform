@@ -8,6 +8,7 @@ audit() { compose exec -T document-api python -m app.workers.queue_admin "$@"; }
 case "${1:-status}" in
   status) audit ;;
   drained) audit --drained "${2:?specify legacy or split}" ;;
+  adopt-legacy) audit --adopt-legacy "${2:?provide a reconciled legacy job ID}" ;;
   redeliver) audit --redeliver "${2:?provide a reconciled job ID}" ;;
   split|legacy)
     if [[ "$1" == split ]]; then
@@ -23,5 +24,5 @@ case "${1:-status}" in
     echo "Persist MOVO_DOC_PROCESSING_QUEUE_MODE=$1 in deployment configuration."
     echo "Leave previous consumers running until the drained check passes on every host."
     ;;
-  *) echo "Usage: bash deploy/cli/document-queues.sh {status|legacy|split|drained MODE|redeliver JOB_ID}" >&2; exit 2 ;;
+  *) echo "Usage: bash deploy/cli/document-queues.sh {status|legacy|split|drained MODE|redeliver JOB_ID|adopt-legacy JOB_ID}" >&2; exit 2 ;;
 esac

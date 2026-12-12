@@ -34,6 +34,9 @@ def run_job(task, job_id: str, job_type: str, model, process) -> None:
     if not job:
         existing = get_job(job_id)
         if existing and existing["status"] == "running" and existing["jobType"] == job_type:
+            if existing.get("legacyUnowned"):
+                logger.error("Unowned legacy document job %s requires explicit reconciliation", job_id)
+                raise RuntimeError("Unowned legacy document job requires operator review")
             # A redelivery after worker loss can arrive before the lease expires.
             if (task.request.delivery_info or {}).get("redelivered") or task.request.retries:
                 _retry(task, existing, RuntimeError("Waiting for previous job lease"))

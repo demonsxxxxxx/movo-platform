@@ -98,3 +98,29 @@ def test_index_and_query_profiles_do_not_silently_diverge(monkeypatch):
     store.endpoint = "https://other"
     with pytest.raises(ValueError, match="profile"):
         verify_profile(db, store, config)
+
+
+def test_legacy_adoption_uses_conditional_ownership_and_is_not_automatic(monkeypatch):
+    from app.repositories import job_repository as jobs
+    store = Mock()
+    monkeypatch.setattr(jobs, "_collection", lambda: store)
+    store.find_one_and_update.side_effect = [{"jobId": "old", "status": "queued"}, None]
+    assert jobs.adopt_legacy_job("old")["status"] == "queued"
+    query, mutation = store.find_one_and_update.call_args.args
+    assert query == {"jobId": "old", "status": "running", "owner": {"$exists": False},
+                     "leaseUntil": {"$exists": False}, "queue": {"$exists": False}}
+    assert mutation["$set"]["queue"] == settings.celery_queue
+    with pytest.raises(RuntimeError):
+        jobs.adopt_legacy_job("old")
+    assert jobs._serialize({"status": "running"})["legacyUnowned"]
+    assert "legacyUnowned" not in jobs._serialize({"status": "running", "owner": "new"})
+
+
+def test_retry_of_auto_index_returns_existing_job_before_second_publish(monkeypatch):
+    from app.repositories import job_repository as jobs
+    payload = {"mainId": "tenant", "documentId": "document"}
+    stored = {"jobId": "index_A", "jobType": "document_index", "status": "queued", **payload}
+    monkeypatch.setattr(jobs, "create_job", Mock(side_effect=[stored, jobs.DuplicateKeyError("duplicate")]))
+    monkeypatch.setattr(jobs, "get_job", lambda _: stored)
+    assert jobs.reserve_job("index_A", "document_index", payload, "index") is None
+    assert jobs.reserve_job("index_A", "document_index", payload, "index") == stored

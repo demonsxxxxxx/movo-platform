@@ -9,7 +9,7 @@ from redis import Redis
 
 from app.core.config import settings
 from app.core.db import get_db
-from app.repositories.job_repository import utcnow
+from app.repositories.job_repository import adopt_legacy_job, utcnow
 from app.workers.celery_app import celery_app
 from app.workers.queues import inspect_queues, routes
 
@@ -49,6 +49,11 @@ def redeliver(job_id: str) -> None:
     })
     if not job:
         raise RuntimeError("No queued or expired job for that ID")
+    publish_existing(job)
+
+
+def publish_existing(job: dict) -> None:
+    job_id = job["jobId"]
     # Reuse the original job and queue. The worker still needs its conditional claim.
     celery_app.send_task(TASKS[job["jobType"]], args=[job_id, job["payload"]], task_id=job_id,
                          queue=job.get("queue") or settings.celery_queue,
@@ -59,10 +64,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--redeliver")
+    action.add_argument("--adopt-legacy", metavar="JOB_ID", help="Only after reconciling a stopped legacy worker")
     action.add_argument("--check", choices=["legacy", "split"])
     action.add_argument("--drained", choices=["legacy", "split"])
     args = parser.parse_args()
-    if args.redeliver:
+    if args.adopt_legacy:
+        publish_existing(adopt_legacy_job(args.adopt_legacy))
+    elif args.redeliver:
         redeliver(args.redeliver)
     else:
         state = inventory()
