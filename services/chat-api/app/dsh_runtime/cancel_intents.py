@@ -106,50 +106,61 @@ class CancellationWorker:
             "active_turn.epoch": active["epoch"], "active_turn.message_id": message_id,
         }
         allowed = {**target, **self._owner}
-        # Tool and DSH cancellation APIs are conversation-wide. Hold admission until
-        # both calls return, including when another terminal wins during cancellation.
+        unconfirmed = {**allowed, "active_turn.cancel_confirmed_at": {"$exists": False}}
+        confirmed = {**allowed, "active_turn.cancel_confirmed_at": {"$exists": True}}
+        # A retry after confirmation only finishes projection. Never recreate
+        # the cross-turn admission guard or repeat a conversation-wide stop.
         guard = await self._collection.update_one(
-            allowed, {"$set": {"active_turn.cancel_in_progress": True}},
+            unconfirmed, {"$set": {"active_turn.cancel_in_progress": True}},
         )
-        if not guard.matched_count:
-            return
-        try:
-            conversation_id = binding["conversation_id"]
-            if not active.get("cancel_confirmed_at"):
+        if guard.matched_count:
+            try:
+                conversation_id = binding["conversation_id"]
                 await self._tools.cancel_conversation(
                     tenant_id=binding["tenant_id"],
                     user_id=active["turn_metadata"]["initiator_user_id"],
                     conversation_id=conversation_id,
                 )
-                if not await self._collection.find_one(allowed):
+                if not await self._collection.find_one(unconfirmed):
                     return
+                task = self._task_for_message(message_id)
+                runner_was_active = task is not None and not task.done()
                 reply = await self._stop_host(binding["kernel_session_id"])
                 if reply.get("turnPending") is not False or reply.get("jobsPending") is not False:
                     return
                 if self._tools.has_active_executions(conversation_id):
                     return
-                task = self._task_for_message(message_id)
-                if task is not None and not task.done():
-                    # Let any normal terminal already in the host stream win.
+                if runner_was_active:
+                    # A send may have been in flight while the Host reported
+                    # idle. Settle the local sender, then ask the Host again.
                     await asyncio.wait({task}, timeout=2)
                     if not task.done():
-                        if not await self._collection.find_one(allowed):
+                        if not await self._collection.find_one(unconfirmed):
                             return
                         task.cancel()
                         await asyncio.wait({task}, timeout=2)
-                    if not task.done():
+                    if not task.done() or not await self._collection.find_one(unconfirmed):
+                        return
+                    reply = await self._stop_host(binding["kernel_session_id"])
+                    if reply.get("turnPending") is not False or reply.get("jobsPending") is not False:
                         return
                 if self._tools.has_active_executions(conversation_id):
                     return
                 result = await self._collection.update_one(
-                    allowed, {"$currentDate": {"active_turn.cancel_confirmed_at": True}},
+                    unconfirmed, {
+                        "$currentDate": {"active_turn.cancel_confirmed_at": True},
+                        "$unset": {"active_turn.cancel_in_progress": ""},
+                    },
                 )
                 if not result.matched_count:
                     return
-            current = await self._collection.find_one(allowed)
-            if current:
-                await self._finalize(binding=current, message_id=message_id, status="cancelled")
-        finally:
-            await self._collection.update_one(
-                target, {"$unset": {"active_turn.cancel_in_progress": ""}},
-            )
+            finally:
+                # Completion may have won the race. Always release the exact
+                # old turn's guard when stopping returned without confirmation.
+                await self._collection.update_one(
+                    {**target, "active_turn.cancel_in_progress": True},
+                    {"$unset": {"active_turn.cancel_in_progress": ""}},
+                )
+        current = await self._collection.find_one(confirmed)
+        if current:
+            await self._finalize(binding=current, message_id=message_id, status="cancelled")

@@ -158,6 +158,23 @@ class LeasedBindings:
             return_document=ReturnDocument.AFTER,
         )
 
+    async def stage_admission(self, binding: dict, rows: dict) -> None:
+        """Commit one authorized message pair before either row becomes visible."""
+        scope = self._fence(binding, dispatch=True)
+        scope["active_turn.admission"] = {"$exists": False}
+        result = await self._collection.update_one(scope, {"$set": {"active_turn.admission": rows}})
+        if not result.matched_count:
+            raise LostTurnLease("admission was not authorized")
+        binding["active_turn"]["admission"] = rows
+
+    async def finish_admission(self, binding: dict) -> None:
+        result = await self._collection.update_one(
+            self._fence(binding), {"$unset": {"active_turn.admission": ""}},
+        )
+        if not result.matched_count:
+            raise LostTurnLease("admission ownership changed")
+        binding["active_turn"].pop("admission", None)
+
     async def accept_publication(
         self, tenant_id: str, message_id: str, batch: dict, terminal: str | None,
     ) -> str:
@@ -207,6 +224,7 @@ class LeasedBindings:
         scope.update({
             "active_turn.result_ref": {"$exists": False},
             "active_turn.pending": {"$in": [None, {}]},
+            "active_turn.admission": {"$exists": False},
             "active_turn.terminal_status": {"$in": [None, status]},
             "active_turn.cancel_confirmed_at": {"$exists": status == "cancelled"},
         })

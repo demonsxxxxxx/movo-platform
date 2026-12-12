@@ -204,6 +204,8 @@ class TurnTerminalRecovery:
             return False
         active = recovered["active_turn"]
         message_id = active["message_id"]
+        if active.get("admission"):
+            await self._conversations.project_admission(recovered, self._bindings)
         await self._events.replay_pending(recovered)
         scope = {"tenant_id": recovered["tenant_id"], "user_id": recovered["user_id"]}
         placeholder = await self._conversations.message(message_id, **scope)

@@ -180,6 +180,7 @@ class TurnStateFinalizer:
                     tenant_id=str(binding["tenant_id"]),
                     user_id=str(binding["user_id"]),
                     message_id=message_id,
+                    **({"epoch": active["epoch"]} if clustered else {}),
                 ),
                 "clear the session active_run",
             )

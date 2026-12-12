@@ -83,7 +83,11 @@ class PluginCommandRunner:
                 await self._turn_events.flush(message_id)
             if clustered and not await self._bindings.owns_turn(binding, dispatch=True):
                 raise asyncio.CancelledError
-            execution = await self._gateway.execute_plugin_command(session_id, selected_command_id, text)
+            execution = await self._gateway.execute_plugin_command(
+                session_id, selected_command_id, text,
+                **({"before_dispatch": lambda: self._bindings.owns_turn(binding, dispatch=True)}
+                   if clustered else {}),
+            )
             native_done = True
             result = execution.get("result") or {}
             if not isinstance(result, dict):

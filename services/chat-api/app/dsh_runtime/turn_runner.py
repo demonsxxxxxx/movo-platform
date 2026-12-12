@@ -175,7 +175,9 @@ class DshTurnRunner:
                     temporal_context=temporal_context,
                     turn_context=kernel_turn_context(turn_context),
                     mcp_turn=mcp_turn,
-                )
+                ),
+                **({"before_dispatch": lambda: self._bindings.owns_turn(binding, dispatch=True)}
+                   if clustered else {}),
             )
             credential_lease.start()
             async for event, assistant_kind in classified_turn_events(

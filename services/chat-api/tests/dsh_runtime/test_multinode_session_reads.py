@@ -61,6 +61,25 @@ class LiveReadTests(IsolatedAsyncioTestCase):
     async def poll(self, **kwargs):
         return await self.service.poll(self.sid, tenant_id="tenant", user_id="u", **kwargs)
 
+    async def test_cancelled_retry_after_next_turn_uses_saved_terminal(self):
+        from app.dsh_runtime.chat_service import DshChatService
+
+        reader = SimpleNamespace(
+            _conversations=SimpleNamespace(message=AsyncMock(return_value={
+                "session_id": self.sid, "execution_events": [{"type": "run.cancelled"}],
+            })),
+            _bindings=SimpleNamespace(by_message=AsyncMock(return_value=None)),
+            _events=SimpleNamespace(
+                latest_for_message=AsyncMock(side_effect=[None, {"stream_seq": 8, "stream_seq_end": 12}]),
+                list_for_message=AsyncMock(return_value=[]),
+            ),
+        )
+        page = await DshChatService.snapshot(reader, "old", tenant_id="tenant", user_id="u", after_cursor=12)
+        self.assertFalse(page["live"])
+        self.assertEqual(page["status"], "cancelled")
+        self.assertEqual(page["next_cursor"], 13)
+        self.assertEqual([row["type"] for row in page["events"]], ["run.cancelled"])
+
     async def test_idle_poll_reads_two_projections_not_history(self):
         self.assertEqual((await self.poll()).frames, ())
         self.assertEqual(self.latest.await_count, 2)

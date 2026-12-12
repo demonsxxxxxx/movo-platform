@@ -471,6 +471,32 @@ class ConversationRepository:
                 {"$set": {"execution_events": completed}},
             )
 
+    async def project_admission(self, binding: dict, bindings: Any) -> None:
+        """Project the exact message pair accepted by the binding, including on recovery."""
+        from app.dsh_runtime.bindings.leased import LostTurnLease
+
+        active = binding["active_turn"]
+        admission = active["admission"]
+        scope = {
+            "tenant_id": binding["tenant_id"], "conversation_id": binding["conversation_id"],
+            "user_id": active["turn_metadata"]["initiator_user_id"],
+        }
+        for row in (
+            {"role": "user", **admission},
+            {"role": "assistant", "message_id": active["message_id"], "content": ""},
+        ):
+            if not await bindings.owns_turn(binding):
+                raise LostTurnLease("admission lease lost before message append")
+            await self.append_message(**scope, **row)
+        if active["claim_state"] == "running":
+            if not await bindings.owns_turn(binding):
+                raise LostTurnLease("admission lease lost before active run")
+            await self.mark_active_run(
+                **scope, message_id=active["message_id"], run_id=active["request_id"],
+                epoch=active["epoch"],
+            )
+        await bindings.finish_admission(binding)
+
     async def mark_active_run(
         self,
         *,
@@ -479,14 +505,21 @@ class ConversationRepository:
         user_id: str,
         message_id: str,
         run_id: str,
+        epoch: int | None = None,
     ) -> None:
+        guard: dict[str, Any] = {"_id": ObjectId(conversation_id), "main_id": tenant_id}
+        if epoch is not None:
+            guard["$or"] = [
+                {"active_run_epoch": {"$exists": False}}, {"active_run_epoch": {"$lt": epoch}},
+            ]
         result = await self._sessions.update_one(
             # Session-scoped: a participant may start a run. The caller's
             # user_id IS the run's initiator (todo 14): recorded in the
             # active_run so cancel/approve can bind to it; a legacy row
             # without the field means "unknown" and fails closed.
-            {"_id": ObjectId(conversation_id), "main_id": tenant_id},
+            guard,
             {"$set": {
+                **({"active_run_epoch": epoch} if epoch is not None else {}),
                 "active_run": {
                     "run_id": run_id,
                     "message_id": message_id,
@@ -508,9 +541,17 @@ class ConversationRepository:
         tenant_id: str,
         user_id: str,
         message_id: str,
+        epoch: int | None = None,
     ) -> None:
         if not ObjectId.is_valid(conversation_id):
             return
+        if epoch is not None:
+            # Fence delayed mark_active_run even when the original owner
+            # paused before writing any sidebar state. Never lower the epoch.
+            await self._sessions.update_one(
+                {"_id": ObjectId(conversation_id), "main_id": tenant_id},
+                {"$max": {"active_run_epoch": epoch}},
+            )
         await self._sessions.update_one(
             # Session-scoped: any member's finalizer may clear the claim.
             {

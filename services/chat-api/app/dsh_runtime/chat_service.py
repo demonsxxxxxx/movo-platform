@@ -436,77 +436,97 @@ class DshChatService:
             if _reservation:
                 await _reservation.forget_unclaimed()
             raise ConversationBusyError("another DSH turn is already running for this Conversation")
-        if authorizer is not None and conversation_id is not None:
-            try:
-                # Rechecked immediately after the admission: a removal
-                # committed before this read rolls the freshly taken claim
-                # back and denies (404), while a removal committing afterwards
-                # leaves the claim to the post-claim stream timer.
-                await authorizer.authorize_read(
-                    conversation_id, tenant_id=tenant_id, user_id=user_id
-                )
-            except SessionReadDeniedError:
-                await self._bindings.finish_turn(
-                    str(binding["binding_id"]), message_id=message_id, status="failed"
-                )
-                raise
-        existing_message_id = str((claimed.get("active_turn") or {}).get("message_id") or "")
-        if existing_message_id and existing_message_id != message_id:
-            # Same-token re-admission after a client timeout: the durable
-            # claim and its rows already exist, so return them as-is rather
-            # than appending a duplicate user message/placeholder/active_run.
-            # Plan todo 4: report the durable user id of the admitted turn -
-            # the resent client id, else the server-minted id the original
-            # admission wrote (recovered from the claimed request_id).
-            claimed_request_id = str((claimed.get("active_turn") or {}).get("request_id") or "")
-            recovered_user_message_id = (
-                f"user-{claimed_request_id}" if claimed_request_id else server_user_message_id
-            )
-            return PreparedTurn(
-                conversation_id=str(claimed.get("conversation_id") or conversation_id or ""),
-                message_id=existing_message_id,
-                binding_id=str(binding["binding_id"]),
-                user_message_id=user_message_id or recovered_user_message_id,
-                epoch=claimed.get("active_turn", {}).get("epoch"), replay=node.MULTI_NODE,
+        # Renew immediately, including while membership and both message
+        # writes are in flight. A retry locating a foreign claim never renews it.
+        admission_renewal = None
+        if node.MULTI_NODE and claimed["active_turn"]["message_id"] == message_id:
+            admission_renewal = asyncio.create_task(
+                node.renew_while_running(self._bindings, claimed, asyncio.current_task()),
+                name=f"movo-admission:{message_id}",
             )
         try:
-            await self._conversations.append_message(
-                conversation_id=conversation_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                role="user",
-                content=text,
-                message_id=effective_user_message_id,
-                images=images,
-                documents=documents,
-                knowledge_references=admitted_references,
-                client_supplied_id=user_message_id is not None and not node.MULTI_NODE,
-            )
-            await self._conversations.append_message(
-                conversation_id=conversation_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                role="assistant",
-                content="",
-                message_id=message_id,
-            )
-            await self._conversations.mark_active_run(
-                conversation_id=conversation_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                message_id=message_id,
-                run_id=request_id,
-            )
+            if authorizer is not None and conversation_id is not None:
+                try:
+                    # Rechecked immediately after the admission: a removal
+                    # committed before this read rolls the freshly taken claim
+                    # back and denies (404), while a removal committing afterwards
+                    # leaves the claim to the post-claim stream timer.
+                    await authorizer.authorize_read(
+                        conversation_id, tenant_id=tenant_id, user_id=user_id
+                    )
+                except SessionReadDeniedError:
+                    await self._bindings.finish_turn(
+                        str(binding["binding_id"]), message_id=message_id, status="failed"
+                    )
+                    raise
+            existing_message_id = str((claimed.get("active_turn") or {}).get("message_id") or "")
+            if existing_message_id and existing_message_id != message_id:
+                # Same-token re-admission after a client timeout: the durable
+                # claim and its rows already exist, so return them as-is rather
+                # than appending a duplicate user message/placeholder/active_run.
+                # Plan todo 4: report the durable user id of the admitted turn -
+                # the resent client id, else the server-minted id the original
+                # admission wrote (recovered from the claimed request_id).
+                claimed_request_id = str((claimed.get("active_turn") or {}).get("request_id") or "")
+                recovered_user_message_id = (
+                    f"user-{claimed_request_id}" if claimed_request_id else server_user_message_id
+                )
+                return PreparedTurn(
+                    conversation_id=str(claimed.get("conversation_id") or conversation_id or ""),
+                    message_id=existing_message_id,
+                    binding_id=str(binding["binding_id"]),
+                    user_message_id=user_message_id or recovered_user_message_id,
+                    epoch=claimed.get("active_turn", {}).get("epoch"), replay=node.MULTI_NODE,
+                )
             if _reservation:
-                if not await self._bindings.owns_turn(claimed):
+                # An unknown write outcome must remain recoverable. Never mark
+                # a partially projected claim finished in the exception path.
+                await self._bindings.stage_admission(claimed, {
+                    "message_id": effective_user_message_id, "content": text,
+                    "images": images, "documents": documents, "knowledge_references": admitted_references,
+                })
+                await self._conversations.project_admission(claimed, self._bindings)
+                await _reservation.record("accepted", epoch=claimed["active_turn"]["epoch"])
+                if not await self._bindings.owns_turn(claimed, dispatch=True):
                     from app.dsh_runtime.errors import DshRuntimeError
                     raise DshRuntimeError("admission_lease_lost")
-                await _reservation.record("accepted", epoch=claimed["active_turn"]["epoch"])
-        except Exception:
-            await self._bindings.finish_turn(
-                str(binding["binding_id"]), message_id=message_id, status="failed"
-            )
-            raise
+            else:
+                try:
+                    await self._conversations.append_message(
+                        conversation_id=conversation_id,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        role="user",
+                        content=text,
+                        message_id=effective_user_message_id,
+                        images=images,
+                        documents=documents,
+                        knowledge_references=admitted_references,
+                        client_supplied_id=user_message_id is not None,
+                    )
+                    await self._conversations.append_message(
+                        conversation_id=conversation_id,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        role="assistant",
+                        content="",
+                        message_id=message_id,
+                    )
+                    await self._conversations.mark_active_run(
+                        conversation_id=conversation_id,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        message_id=message_id,
+                        run_id=request_id,
+                    )
+                except Exception:
+                    await self._bindings.finish_turn(
+                        str(binding["binding_id"]), message_id=message_id, status="failed"
+                    )
+                    raise
+        finally:
+            if admission_renewal is not None:
+                admission_renewal.cancel()
         live_stream = LiveTurnStream()
         self._live_streams[message_id] = live_stream
         if self._turn_events is not None:
@@ -703,11 +723,20 @@ class DshChatService:
         terminal = await self._events.latest_for_message(
             message_id, tenant_id=tenant_id, terminal_only=True
         )
-        if terminal is None and active.get("status") in {"completed", "failed", "cancelled"}:
+        if terminal is None:
             from app.dsh_runtime.conversation.terminal_projection import terminal_event
 
-            latest = await self._events.latest_for_message(message_id, tenant_id=tenant_id)
-            terminal = terminal_event(message_id, active["status"], [latest] if latest else [])
+            # A later turn can replace active_turn. Cancellations confirmed
+            # outside the native stream still have a durable assistant terminal.
+            saved = next((event for event in reversed(message.get("execution_events") or [])
+                          if event.get("type") in {"run.completed", "run.failed", "run.cancelled"}), None)
+            status = saved["type"].removeprefix("run.") if saved else active.get("status")
+            if status in {"completed", "failed", "cancelled"}:
+                latest = await self._events.latest_for_message(message_id, tenant_id=tenant_id)
+                end = int((latest or {}).get("stream_seq_end") or (latest or {}).get("stream_seq") or 0)
+                terminal = terminal_event(message_id, status, [{"stream_seq": end}])
+                if saved:
+                    terminal["payload"] = saved.get("payload") or terminal["payload"]
         page = await self._events.list_for_message(
             message_id, tenant_id=tenant_id, user_id=user_id, after_cursor=after_cursor, limit=201,
         )

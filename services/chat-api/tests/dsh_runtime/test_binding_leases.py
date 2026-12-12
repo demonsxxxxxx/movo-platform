@@ -155,3 +155,69 @@ def test_real_mongo_competing_owners_and_replay(real_mongo_db):
         assert next_claim["active_turn"]["epoch"] == 3
 
     real_mongo_db.run(scenario())
+
+
+def test_partial_admission_stops_on_lost_lease():
+    from app.dsh_runtime.conversation.repository import ConversationRepository
+
+    repo, row = _lease()
+    row["conversation_id"] = "c"
+    row["active_turn"].update(
+        turn_metadata={"initiator_user_id": "speaker"}, request_id="r",
+        admission={"message_id": "q", "content": "original"},
+    )
+    repo._collection.find_one.side_effect = [{"_id": "first"}, None]
+    conversation = SimpleNamespace(append_message=AsyncMock(), mark_active_run=AsyncMock())
+    with pytest.raises(LostTurnLease):
+        asyncio.run(ConversationRepository.project_admission(conversation, row, repo))
+    conversation.append_message.assert_awaited_once()
+    conversation.mark_active_run.assert_not_awaited()
+    repo._collection.update_one.assert_not_awaited()
+
+
+def test_real_mongo_expired_admission_only_replays_original_pair(real_mongo_db):
+    from app.dsh_runtime.conversation.repository import ConversationRepository
+
+    db = real_mongo_db.db
+    owner = KernelBindingRepository(db, node_id="A", instance_id="a1")
+    peer = KernelBindingRepository(db, node_id="B", instance_id="b1")
+    conversations = ConversationRepository(db)
+
+    async def scenario():
+        await owner.ensure_indexes()
+        await conversations.ensure_indexes()
+        tenant = uuid4().hex
+        session = await conversations.create(tenant_id=tenant, user_id="speaker", title="admission")
+        scope = dict(tenant_id=tenant, user_id="speaker", conversation_id=str(session["_id"]))
+        created = await owner.create(
+            **scope, kernel_session_id=tenant, runtime_id="runtime", profile_version="profile",
+            model_instance_id="model", kernel_version="test",
+        )
+        claim = await owner.claim_turn_authorized(
+            created["binding_id"], message_id="reply", request_id="request", claim_token="claim",
+            turn_metadata={"initiator_user_id": "speaker"},
+        )
+        payload = {"message_id": "question", "content": "original"}
+        await owner.stage_admission(claim, payload)
+        await conversations.append_message(**scope, **payload, role="user")
+        await db.agent_kernel_bindings.update_one(
+            {"binding_id": created["binding_id"]},
+            {"$set": {"active_turn.lease_until": datetime(2000, 1, 1, tzinfo=timezone.utc)}},
+        )
+        taken = await peer.take_expired(claim)
+        assert taken["active_turn"]["admission"] == payload
+        with pytest.raises(LostTurnLease):
+            await conversations.project_admission(claim, owner)
+        await conversations.project_admission(taken, peer)
+        await conversations.clear_active_run(**scope, message_id="reply", epoch=2)
+        with pytest.raises(LookupError):
+            await conversations.mark_active_run(**scope, message_id="reply", run_id="request", epoch=1)
+        rows = await conversations.list_messages(tenant, scope["conversation_id"])
+        assert [r["message_id"] for r in rows] == ["question", "reply"]
+        assert "active_run" not in await db.chat_sessions.find_one({"_id": session["_id"]})
+        await conversations.mark_active_run(**scope, message_id="next", run_id="next", epoch=3)
+        await conversations.clear_active_run(**scope, message_id="reply", epoch=2)
+        current = await db.chat_sessions.find_one({"_id": session["_id"]})
+        assert current["active_run"]["message_id"] == "next"
+
+    real_mongo_db.run(scenario())

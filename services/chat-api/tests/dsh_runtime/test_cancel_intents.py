@@ -139,6 +139,81 @@ class CancellationTests(IsolatedAsyncioTestCase):
         self.assertNotIn("cancel_confirmed_at", self.active)
         self.done.assert_not_awaited()
 
+    async def test_confirmed_retry_does_not_relock_or_repeat_stop(self):
+        await self.request()
+        snapshot = copy.deepcopy(self.bindings.data)
+        updates = []
+        update = self.bindings.update_one
+
+        async def capture(criteria, write):
+            result = await update(criteria, write)
+            if result.matched_count:
+                updates.append(write)
+            return result
+
+        self.bindings.update_one = capture
+        self.done.side_effect = RuntimeError("crash before projection")
+        with self.assertRaises(RuntimeError):
+            await self.worker.process(snapshot)
+        self.assertIn("cancel_confirmed_at", self.active)
+        self.assertNotIn("cancel_in_progress", self.active)
+        confirmation = next(w for w in updates if "$currentDate" in w)
+        self.assertIn("active_turn.cancel_in_progress", confirmation["$unset"])
+        updates.clear()
+        self.done.side_effect = None
+        await self.worker.process(snapshot)
+        self.assertEqual(updates, [])
+        self.stop.assert_awaited_once()
+        self.tools.cancel_conversation.assert_awaited_once()
+        self.assertEqual(self.done.await_count, 2)
+
+    async def test_idle_reply_during_inflight_send_is_rechecked_after_runner_settles(self):
+        await self.request()
+        runner = asyncio.create_task(asyncio.sleep(0))
+        self.worker._task_for_message = lambda _: runner
+        replies = [
+            {"turnPending": False, "jobsPending": False},
+            {"turnPending": True, "jobsPending": False},
+        ]
+
+        async def stop(_):
+            # The send completes while cancellation is in flight.
+            await runner
+            return replies.pop(0)
+
+        self.stop.side_effect = stop
+        await self.worker.process(self.bindings.data)
+        self.assertEqual(self.stop.await_count, 2)
+        self.done.assert_not_awaited()
+        self.assertNotIn("cancel_confirmed_at", self.active)
+        self.assertNotIn("cancel_in_progress", self.active)
+
+    async def test_dispatch_denied_after_credential_refresh(self):
+        from app.dsh_runtime.gateway import DshAgentKernelGateway
+
+        transport = SimpleNamespace(request=AsyncMock())
+        gateway = DshAgentKernelGateway(transport)
+        gateway._sessions["kernel"] = SimpleNamespace(runtime_id="runtime")
+        request = SimpleNamespace(
+            session_id="kernel", content=[], temporal_context=object(),
+        )
+        events = []
+
+        async def refresh(_):
+            events.append("refresh")
+
+        async def check():
+            events.append("check")
+            return False
+
+        gateway._refresh_model_credential = refresh
+        with self.assertRaises(asyncio.CancelledError):
+            await gateway.send(request, before_dispatch=check)
+        with self.assertRaises(asyncio.CancelledError):
+            await gateway.execute_plugin_command("kernel", "command", "/run", before_dispatch=check)
+        self.assertEqual(events, ["refresh", "check"] * 2)
+        transport.request.assert_not_awaited()
+
     async def test_task_cancellation_signal_is_not_a_stop_confirmation(self):
         active = ActiveCapabilityExecutions()
         registered = asyncio.Event()
