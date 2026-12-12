@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     max_concurrent_jobs: int = 2
     redis_url: str = "redis://127.0.0.1:6379/0"
     celery_queue: str = "document_processing"
+    queue_mode: str = "legacy"
+    preview_queue: str = "document.preview"
+    parse_queue: str = "document.parse"
+    index_queue: str = "document.index"
     mongodb_uri: str = ""
     mongodb_db: str = ""
     jobs_collection: str = "document_jobs"

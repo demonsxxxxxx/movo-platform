@@ -8,6 +8,7 @@ from app.domain.jobs import RetrievalSearchRequest
 from app.services.embedding_provider import embed_query
 from app.services.reranker_provider import rerank
 from app.services.retrieval_access_policy import knowledge_retrieval_access_policy
+from app.services.vector_profile import verify_profile
 from app.services.vector_store import get_vector_store
 from app.services.exact_identifier_retrieval import exact_identifier_candidates
 from app.services.retrieval_selection import distinct_chunks, fuse_candidate_sources, select_final_chunks
@@ -25,6 +26,8 @@ def search_knowledge(request: RetrievalSearchRequest) -> dict[str, Any]:
     score_threshold = float(retrieval.get("scoreThreshold") or 0)
     query_vector = embed_query(request.query, config)
     store = get_vector_store(config)
+    if settings.queue_mode == "split":
+        verify_profile(get_db(), store, config, vectors=[query_vector], pin=True)
     candidates = _search_authorized_candidates(
         store=store,
         query_vector=query_vector,

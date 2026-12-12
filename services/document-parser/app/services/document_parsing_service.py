@@ -11,10 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from app.domain.jobs import ParseDocumentJobRequest
-from app.integrations.callbacks.admin_api_client import post_callback
 from app.integrations.converters.libreoffice import convert_legacy_office_to_modern
 from app.integrations.storage import get_storage_adapter
-from app.repositories.job_repository import mark_job_succeeded, update_job_progress
+from app.repositories.job_repository import update_job_progress
 from app.services.pdf_ocr_policy import PdfOcrPolicy, inspect_pdf_ocr_policy
 from app.services.office_image_ocr import add_office_image_ocr
 from app.services.rag_chunk_optimizer import RagChunkOptions, build_rag_chunks
@@ -38,7 +37,7 @@ class ParsedDocument:
     rag_chunks: list[dict[str, Any]] | None = None
 
 
-def run_document_parse(job_id: str, request: ParseDocumentJobRequest) -> None:
+def run_document_parse(job_id: str, request: ParseDocumentJobRequest, *, owner: str) -> dict:
     source_storage = get_storage_adapter(request.source.storageType)
     artifact_storage = get_storage_adapter(request.artifacts.storageType)
     artifact_prefix = request.artifacts.storagePrefix.strip().strip("/")
@@ -54,9 +53,9 @@ def run_document_parse(job_id: str, request: ParseDocumentJobRequest) -> None:
                     break
                 output.write(chunk)
 
-        update_job_progress(job_id, 25)
+        update_job_progress(job_id, 25, owner=owner)
         parsed = parse_document(source_path, request.source.filename or request.source.storageKey)
-        update_job_progress(job_id, 55)
+        update_job_progress(job_id, 55, owner=owner)
         raw_chunks = parsed.raw_chunks if parsed.raw_chunks is not None else chunk_markdown(parsed.markdown, request.chunkSize, request.chunkOverlap)
         rag_chunks = parsed.rag_chunks if parsed.rag_chunks is not None else build_rag_chunks(
             raw_chunks,
@@ -64,7 +63,7 @@ def run_document_parse(job_id: str, request: ParseDocumentJobRequest) -> None:
         )
         for chunk in rag_chunks:
             chunk["searchIdentifiers"] = extract_identifiers(str(chunk.get("text") or ""))
-        update_job_progress(job_id, 75)
+        update_job_progress(job_id, 75, owner=owner)
 
         markdown_key = f"{artifact_prefix}/parsed.md"
         json_key = f"{artifact_prefix}/parsed.json"
@@ -92,18 +91,8 @@ def run_document_parse(job_id: str, request: ParseDocumentJobRequest) -> None:
         "chunkCount": len(rag_chunks),
         "parseQuality": parse_quality,
     }
-    update_job_progress(job_id, 90)
-    post_callback(
-        request.callback.url,
-        request.callback.token,
-        {
-            "jobId": job_id,
-            "status": "succeeded",
-            **result,
-            "error": "",
-        },
-    )
-    mark_job_succeeded(job_id, result)
+    update_job_progress(job_id, 90, owner=owner)
+    return result
 
 
 def parse_document(path: Path, filename: str) -> ParsedDocument:
@@ -948,23 +937,3 @@ def _write_text_artifact(storage: Any, storage_key: str, text: str) -> None:
 def _write_json_artifact(storage: Any, storage_key: str, payload: dict[str, Any]) -> None:
     content = json.dumps(payload, ensure_ascii=False, indent=2)
     _write_text_artifact(storage, storage_key, content)
-
-
-def post_parse_failure_callback(job_id: str, request: ParseDocumentJobRequest, error: str) -> None:
-    post_callback(
-        request.callback.url,
-        request.callback.token,
-        {
-            "jobId": job_id,
-            "status": "failed",
-            "markdownKey": "",
-            "jsonKey": "",
-            "rawChunksKey": "",
-            "rawChunkCount": 0,
-            "ragChunksKey": "",
-            "ragChunkCount": 0,
-            "chunksKey": "",
-            "chunkCount": 0,
-            "error": error[:2000],
-        },
-    )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -11,6 +12,7 @@ from app.domain.jobs import ParseDocumentJobRequest, ParseDocumentJobResponse, P
 from app.repositories.job_repository import create_job, mark_job_failed
 from app.services.markdown_parse_service import parse_markdown_sync
 from app.tasks.document_parsing import document_parse_task
+from app.workers.queues import routes
 
 router = APIRouter()
 
@@ -22,12 +24,14 @@ async def create_document_parse_job(
 ) -> ParseDocumentJobResponse:
     job_id = f"parse_{uuid.uuid4().hex}"
     job_payload = payload.model_dump()
-    create_job(job_id, "document_parse", job_payload)
+    queue = routes(settings)["document.parse"]
+    create_job(job_id, "document_parse", job_payload, queue=queue)
     try:
         document_parse_task.apply_async(
             args=[job_id, job_payload],
             task_id=job_id,
-            queue=settings.celery_queue,
+            queue=queue,
+            headers={"movo_enqueued_at": time.time()},
         )
     except Exception as exc:
         mark_job_failed(job_id, str(exc))

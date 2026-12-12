@@ -1241,11 +1241,14 @@ async def preview_conversion_callback(
             "preview_updated_at": now,
             "updated_at": now,
         }
+    target = {"_id": document_id, "preview_job_id": payload.jobId, "deleted_at": None}
     result = await get_db()[COLLECTION].update_one(
-        {"_id": document_id, "preview_job_id": payload.jobId, "deleted_at": None},
+        {**target, "preview_status": {"$nin": ["succeeded", "failed"]}},
         {"$set": patch},
     )
     if not result.matched_count:
+        if await get_db()[COLLECTION].find_one({**target, "preview_status": payload.status}):
+            return {"success": True}
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档或转换任务不存在")
     return {"success": True}
 
@@ -1267,10 +1270,15 @@ async def document_parse_callback(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档或解析任务不存在")
 
+    if doc.get("parse_status") in {"succeeded", "failed"}:
+        if doc["parse_status"] != payload.status:
+            raise HTTPException(status_code=409, detail="Document outcome already settled")
+        return {"success": True}
+
     now = _now()
     if payload.status == "failed":
-        await db[COLLECTION].update_one(
-            {"_id": document_id, "parse_job_id": payload.jobId, "deleted_at": None},
+        settled = await db[COLLECTION].update_one(
+            {"_id": document_id, "parse_job_id": payload.jobId, "deleted_at": None, "parse_status": {"$nin": ["succeeded", "failed"]}},
             {
                 "$set": {
                     "status": "failed",
@@ -1282,6 +1290,8 @@ async def document_parse_callback(
                 }
             },
         )
+        if not settled.matched_count:
+            raise HTTPException(status_code=409, detail="Document outcome changed")
         await update_current_resource(
             db, doc, {"status": "failed", "error": payload.error[:2000], "updated_at": now},
         )
@@ -1351,8 +1361,8 @@ async def document_parse_callback(
     rag_count = sum(1 for row in rows if row.get("chunk_stage") == "rag")
     raw_count = sum(1 for row in rows if row.get("chunk_stage") == "raw")
 
-    await db[COLLECTION].update_one(
-        {"_id": document_id, "parse_job_id": payload.jobId, "deleted_at": None},
+    settled = await db[COLLECTION].update_one(
+        {"_id": document_id, "parse_job_id": payload.jobId, "deleted_at": None, "parse_status": {"$nin": ["succeeded", "failed"]}},
         {
             "$set": {
                 "status": "parsed",
@@ -1378,6 +1388,8 @@ async def document_parse_callback(
             }
         },
     )
+    if not settled.matched_count:
+        raise HTTPException(status_code=409, detail="Document outcome changed")
     await update_current_resource(
         db, doc, {"status": "parsed", "error": "", "updated_at": now},
     )
@@ -1436,10 +1448,15 @@ async def document_index_callback(
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档或索引任务不存在")
 
+    if doc.get("index_status") in {"succeeded", "failed"}:
+        if doc["index_status"] != payload.status:
+            raise HTTPException(status_code=409, detail="Document outcome already settled")
+        return {"success": True}
+
     now = _now()
     if payload.status == "failed":
-        await db[COLLECTION].update_one(
-            {"_id": document_id, "index_job_id": payload.jobId, "deleted_at": None},
+        settled = await db[COLLECTION].update_one(
+            {"_id": document_id, "index_job_id": payload.jobId, "deleted_at": None, "index_status": {"$nin": ["succeeded", "failed"]}},
             {
                 "$set": {
                     "status": "parsed",
@@ -1449,13 +1466,15 @@ async def document_index_callback(
                 }
             },
         )
+        if not settled.matched_count:
+            raise HTTPException(status_code=409, detail="Document outcome changed")
         await update_current_resource(
             db, doc, {"status": "failed", "error": payload.error[:2000], "updated_at": now},
         )
         return {"success": True}
 
-    await db[COLLECTION].update_one(
-        {"_id": document_id, "index_job_id": payload.jobId, "deleted_at": None},
+    settled = await db[COLLECTION].update_one(
+        {"_id": document_id, "index_job_id": payload.jobId, "deleted_at": None, "index_status": {"$nin": ["succeeded", "failed"]}},
         {
             "$set": {
                 "status": "indexed",
@@ -1469,6 +1488,8 @@ async def document_index_callback(
             }
         },
     )
+    if not settled.matched_count:
+        raise HTTPException(status_code=409, detail="Document outcome changed")
     if is_personal_document(doc):
         activated, previous_document_id = await activate_indexed_document(db, doc, updated_at=now)
         if not activated:

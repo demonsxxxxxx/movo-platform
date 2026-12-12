@@ -169,6 +169,15 @@ services:
       FILE_PUBLIC_PATH_PREFIX: /askai-api/api/files
       USER_PORTAL_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:${MOVO_PORT:-${ASKAI_PORT:-3000}}}
       BACKEND_INTERNAL_BASE_URL: http://chat-api:8000
+      MOVO_MULTI_NODE: ${MOVO_MULTI_NODE:-}
+      MOVO_NODE_ID: ${MOVO_NODE_ID:-}
+      MOVO_NODE_URLS: ${MOVO_NODE_URLS:-}
+      MOVO_NODE_CAPACITY: ${MOVO_NODE_CAPACITY:-}
+      MOVO_LEASE_SECONDS: ${MOVO_LEASE_SECONDS:-}
+      MOVO_RENEW_SECONDS: ${MOVO_RENEW_SECONDS:-}
+      MOVO_RECOVERY_SECONDS: ${MOVO_RECOVERY_SECONDS:-}
+      MOVO_DRAIN_FILE: ${MOVO_DRAIN_FILE:-}
+      MOVO_PREVIEW_CALLBACK_BASE_URL: ${MOVO_PREVIEW_CALLBACK_BASE_URL:-http://chat-api:8000}
       ADMIN_API_BASE_URL: http://admin-api:8100
       DOCUMENT_PROCESSING_BASE_URL: http://document-api:8200
       KNOWLEDGE_LOCAL_STORAGE_DIR: /data/knowledge-documents
@@ -189,7 +198,7 @@ services:
     volumes:
       - deployment-secrets:/run/askai-secrets:ro
       - askai-storage:/app/storage
-      - knowledge-storage:/data/knowledge-documents
+      - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
       - dsh-runtime-data:/data/dsh-runtime
       - sandbox-workspaces:/workspaces
       - offline-packages:/offline-packages:ro
@@ -330,9 +339,9 @@ services:
       ASKAI_ADMIN_BACKEND_BASE_URL: http://chat-api:8000
       ASKAI_ADMIN_PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       ASKAI_ADMIN_REDIS_URL: redis://redis:6379/0
-      ASKAI_ADMIN_WEAVIATE_ENDPOINT: http://weaviate:8080
+      ASKAI_ADMIN_WEAVIATE_ENDPOINT: ${MOVO_DOC_PROCESSING_WEAVIATE_ENDPOINT:-http://weaviate:8080}
       ASKAI_ADMIN_DOCUMENT_PROCESSING_BASE_URL: http://document-api:8200
-      ASKAI_ADMIN_ADMIN_API_PUBLIC_BASE_URL: http://admin-api:8100
+      ASKAI_ADMIN_ADMIN_API_PUBLIC_BASE_URL: ${MOVO_ADMIN_CALLBACK_BASE_URL:-http://admin-api:8100}
       ASKAI_ADMIN_USER_PORTAL_BASE_URL: http://localhost:${MOVO_PORT:-${ASKAI_PORT:-3000}}
       ASKAI_ADMIN_KNOWLEDGE_STORAGE_TYPE: local
       ASKAI_ADMIN_KNOWLEDGE_LOCAL_STORAGE_DIR: /data/knowledge-documents
@@ -340,7 +349,7 @@ services:
       ASKAI_ADMIN_CORS_ORIGINS: '["http://localhost:${MOVO_PORT:-${ASKAI_PORT:-3000}}"]'
     volumes:
       - deployment-secrets:/run/askai-secrets:ro
-      - knowledge-storage:/data/knowledge-documents
+      - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
       - admin-static:/data/admin-static
     depends_on:
       bootstrap:
@@ -364,10 +373,15 @@ services:
     environment: &document-environment
       MOVO_DOC_PROCESSING_APP_ENV: production
       MOVO_DOC_PROCESSING_LOCAL_STORAGE_DIR: /data/knowledge-documents
-      MOVO_DOC_PROCESSING_REDIS_URL: redis://redis:6379/0
-      MOVO_DOC_PROCESSING_MONGODB_URI: mongodb://mongo:27017
+      MOVO_DOC_PROCESSING_REDIS_URL: ${MOVO_DOC_PROCESSING_REDIS_URL:-redis://redis:6379/0}
+      MOVO_DOC_PROCESSING_MONGODB_URI: ${MOVO_DOC_PROCESSING_MONGODB_URI:-mongodb://mongo:27017}
       MOVO_DOC_PROCESSING_MONGODB_DB: gragentic
-      MOVO_DOC_PROCESSING_WEAVIATE_ENDPOINT: http://weaviate:8080
+      MOVO_DOC_PROCESSING_WEAVIATE_ENDPOINT: ${MOVO_DOC_PROCESSING_WEAVIATE_ENDPOINT:-http://weaviate:8080}
+      MOVO_DOC_PROCESSING_QUEUE_MODE: ${MOVO_DOC_PROCESSING_QUEUE_MODE:-legacy}
+      MOVO_DOC_PROCESSING_CELERY_QUEUE: ${MOVO_DOC_PROCESSING_CELERY_QUEUE:-document_processing}
+      MOVO_DOC_PROCESSING_PREVIEW_QUEUE: ${MOVO_DOC_PROCESSING_PREVIEW_QUEUE:-document.preview}
+      MOVO_DOC_PROCESSING_PARSE_QUEUE: ${MOVO_DOC_PROCESSING_PARSE_QUEUE:-document.parse}
+      MOVO_DOC_PROCESSING_INDEX_QUEUE: ${MOVO_DOC_PROCESSING_INDEX_QUEUE:-document.index}
       MOVO_DOC_PROCESSING_WEAVIATE_COLLECTION_NAME: AskAIKnowledgeChunks
       MOVO_DOC_PROCESSING_WEAVIATE_DISTANCE_METRIC: cosine
       MOVO_VERSION: ${MOVO_VERSION:-}
@@ -378,7 +392,7 @@ services:
       MOVO_DOC_PROCESSING_DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
     volumes:
       - deployment-secrets:/run/askai-secrets:ro
-      - knowledge-storage:/data/knowledge-documents
+      - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -395,15 +409,17 @@ services:
       <<: *python-healthcheck
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/api/health', timeout=3).read()"]
 
-  document-worker:
+  document-worker: &document-worker
     image: ${MOVO_DOCUMENT_WORKER_IMAGE:-${MOVO_IMAGE_PREFIX:-ghcr.io/himovo/movo}-document-parser:${MOVO_VERSION:-latest}}
     pull_policy: ${MOVO_PULL_POLICY:-missing}
     restart: unless-stopped
     command: ["worker"]
-    environment: *document-environment
+    environment:
+      <<: *document-environment
+      MOVO_DOC_PROCESSING_WORKER_CONCURRENCY: ${MOVO_DOC_PROCESSING_WORKER_CONCURRENCY:-2}
     volumes:
       - deployment-secrets:/run/askai-secrets:ro
-      - knowledge-storage:/data/knowledge-documents
+      - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -416,6 +432,33 @@ services:
     networks:
       - public
       - backend
+
+  document-preview-worker:
+    <<: *document-worker
+    profiles: ["document-split"]
+    mem_limit: ${MOVO_DOC_PREVIEW_MEMORY:-2g}
+    environment:
+      <<: *document-environment
+      MOVO_DOC_PROCESSING_WORKER_QUEUES: ${MOVO_DOC_PROCESSING_PREVIEW_QUEUE:-document.preview}
+      MOVO_DOC_PROCESSING_WORKER_CONCURRENCY: ${MOVO_DOC_PREVIEW_CONCURRENCY:-1}
+
+  document-parse-worker:
+    <<: *document-worker
+    profiles: ["document-split"]
+    mem_limit: ${MOVO_DOC_PARSE_MEMORY:-6g}
+    environment:
+      <<: *document-environment
+      MOVO_DOC_PROCESSING_WORKER_QUEUES: ${MOVO_DOC_PROCESSING_PARSE_QUEUE:-document.parse}
+      MOVO_DOC_PROCESSING_WORKER_CONCURRENCY: ${MOVO_DOC_PARSE_CONCURRENCY:-1}
+
+  document-index-worker:
+    <<: *document-worker
+    profiles: ["document-split"]
+    mem_limit: ${MOVO_DOC_INDEX_MEMORY:-2g}
+    environment:
+      <<: *document-environment
+      MOVO_DOC_PROCESSING_WORKER_QUEUES: ${MOVO_DOC_PROCESSING_INDEX_QUEUE:-document.index}
+      MOVO_DOC_PROCESSING_WORKER_CONCURRENCY: ${MOVO_DOC_INDEX_CONCURRENCY:-1}
 
   user-web:
     image: ${MOVO_IMAGE_PREFIX:-ghcr.io/himovo/movo}-user-web:${MOVO_VERSION:-latest}
