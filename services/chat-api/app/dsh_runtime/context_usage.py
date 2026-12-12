@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from app.dsh_runtime import node_identity as node
 from app.dsh_runtime.errors import DshRuntimeError
 
 
@@ -15,8 +16,9 @@ class ContextUsageReader:
         binding = await self._bindings.current(conversation_id, tenant_id=tenant_id, user_id=user_id)
         if not binding:
             return {"available": False, "reason": "no_runtime_session"}
+        if node.MULTI_NODE and binding.get("home_node") != node.NODE_ID:
+            return {"available": False, "reason": "foreign_runtime_session"}
         try:
-            await self._coordinator.restore(binding)
             usage = await self._gateway.context_usage(str(binding["kernel_session_id"]))
         except DshRuntimeError:
             return {"available": False, "reason": "runtime_unavailable"}

@@ -9,6 +9,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.core.db import get_db
+from app.dsh_runtime import node_identity as node
 from app.core.tenant import resolve_main_id
 
 from .schedule import next_run_at, utc_now
@@ -199,6 +200,10 @@ class ScheduledTaskRepository:
                 {"dispatch_lease_until": {"$lt": now}},
             ],
         }
+        if node.MULTI_NODE:
+            if node.available_slots() < 1:
+                return None
+            query["dispatch_node"] = {"$in": [None, node.NODE_ID]}
         if run_id:
             query["run_id"] = run_id
         return await get_db()[RUNS].find_one_and_update(
@@ -212,6 +217,33 @@ class ScheduledTaskRepository:
             sort=[("created_at", 1)],
             return_document=ReturnDocument.AFTER,
         )
+
+    async def route_claimed_run(self, job: dict, run: dict) -> bool:
+        """Hand fixed sessions back to the scheduler on their Host before dispatch."""
+        if not node.MULTI_NODE:
+            return True
+        from fastapi import HTTPException
+        from app.dsh_runtime.node_routing import target_node
+
+        fixed = str(job.get("session_mode") or "fixed") == "fixed"
+        session_id = str(job.get("session_id") or "") if fixed else None
+        try:
+            target = await target_node(
+                get_db(), run["main_id"], session_id, inbound=None, transfer=True,
+            )
+        except HTTPException:
+            target = None  # Unresolved binding. Back off without claiming or failing it.
+        if target == node.NODE_ID and node.available_slots() > 0:
+            return True
+        now = utc_now()
+        await get_db()[RUNS].update_one(
+            {"run_id": run["run_id"], "main_id": run["main_id"],
+             "dispatch_owner": run["dispatch_owner"], "status": "dispatching"},
+            {"$set": {"status": "queued", "dispatch_node": target,
+                      "dispatch_lease_until": None if target and target != node.NODE_ID
+                      else now + timedelta(seconds=10), "updated_at": now}},
+        )
+        return False
 
     async def get_job_for_run(self, run: Dict[str, Any]) -> Dict[str, Any] | None:
         job_id = str(run.get("job_id") or "")

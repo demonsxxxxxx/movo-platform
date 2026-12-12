@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from app.enterprise_capabilities.browser.engine.auth_suspension import browser_auth_suspensions
 from app.api.endpoints.auth import _resolve_session_user
+from app.dsh_runtime.node_identity import MULTI_NODE
 from app.governance.suspensions import SuspensionStatus, SuspensionType, suspension_service
 
 router = APIRouter()
@@ -122,9 +123,25 @@ async def resume_task(
     run_id: str,
     payload: TaskResumeRequest,
     authorization: str | None = Header(default=None),
+    x_movo_target: str | None = Header(default=None),
 ):
     resolved = await _resolve_session_user(authorization)
     user_id = str(resolved["user"].get("_id") or "")
+    if MULTI_NODE:
+        from urllib.parse import quote
+        from app.core.db import get_db
+        from app.core.tenant import resolve_main_id
+        from app.dsh_runtime.node_routing import relay, target_node
+
+        pending = await suspension_service.store.get(payload.suspension_id)
+        if not pending or pending.user_id != user_id or pending.run_id != run_id or run_id in {".", ".."}:
+            raise HTTPException(409, "suspension_not_ready")
+        target = await target_node(get_db(), resolve_main_id(resolved["main_id"]), pending.task_id,
+                                   inbound=x_movo_target)
+        response = await relay(target, "POST", f"/api/tasks/{quote(run_id, safe='')}/resume",
+                               authorization, payload=payload)
+        if response is not None:
+            return response
     suspension = await suspension_service.claim_resume(
         suspension_id=payload.suspension_id,
         user_id=user_id,

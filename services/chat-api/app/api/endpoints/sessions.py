@@ -1216,6 +1216,7 @@ async def delete_session(
     main_id: str = Query("default", alias="mainId"),
     main_id_snake: Optional[str] = Query(None, alias="main_id"),
     authorization: str | None = Header(default=None),
+    x_movo_target: str | None = Header(default=None),
 ) -> ApiResponse:
     db = get_db()
     try:
@@ -1233,6 +1234,27 @@ async def delete_session(
         raise HTTPException(status_code=404, detail="Session not found")
 
     from app.dsh_runtime.application import dsh_runtime_application
+    from app.dsh_runtime.node_identity import MULTI_NODE, NODE_ID
+    if MULTI_NODE:
+        from app.dsh_runtime.node_routing import relay, target_node
+
+        target = await target_node(db, main_id, str(oid), inbound=x_movo_target)
+        response = await relay(target, "DELETE", f"/api/sessions/{oid}", authorization,
+                               params={"mainId": main_id, "userId": user_id})
+        if response is not None:
+            return response
+        current = {"tenant_id": main_id, "conversation_id": str(oid), "current": True,
+                   "execution_location": "server"}
+        if await db.agent_kernel_bindings.find_one(current, {"_id": 1}):
+            removal = await db.agent_kernel_bindings.update_one(
+                {**current, "home_node": NODE_ID, "reconciliation_required": {"$ne": True},
+                 "transfer_to": None, "active_turn.cancel_in_progress": {"$ne": True},
+                 "$or": [{"active_turn": None},
+                         {"active_turn.status": {"$in": ["completed", "failed", "cancelled"]}}]},
+                {"$set": {"deleting": True}},
+            )
+            if not removal.matched_count:
+                raise HTTPException(409, "session_active_or_unresolved")
     await dsh_runtime_application.require_chat().dispose_conversation(
         str(oid), tenant_id=main_id, user_id=user_id
     )

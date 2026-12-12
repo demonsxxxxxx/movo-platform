@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import asyncio
 import os
 import secrets
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 from app.enterprise_capabilities.availability import InternalToolAvailability, capability_available
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.dsh_runtime import node_identity as node
 from app.dsh_runtime.bindings import KernelBindingRepository
 from app.dsh_runtime.chat_service import DshChatService
 from app.dsh_runtime.profile.attachment_transfer import SeedAttachmentTransfer
@@ -61,6 +63,7 @@ class DshRuntimeApplication:
         self.topic_admission: TopicAdmissionService | None = None
         self.plugin_ui: PluginUiService | None = None
         self.host_healthy = False
+        self._cluster_tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
         settings = get_settings()
@@ -98,8 +101,15 @@ class DshRuntimeApplication:
             profile_resolver=resolver,
         )
         conversations = ConversationRepository(db)
-        bindings = KernelBindingRepository(db)
-        events = KernelEventRepository(db)
+        if node.MULTI_NODE:
+            await node.heartbeat(db, False)
+            bindings = KernelBindingRepository(
+                db, node_id=node.NODE_ID, instance_id=node.INSTANCE_ID, lease_seconds=node.LEASE_SECONDS,
+            )
+            events = KernelEventRepository(db, bindings=bindings)
+        else:
+            bindings = KernelBindingRepository(db)
+            events = KernelEventRepository(db)
         turn_events = TurnEventRegistry(events)
         tool_repository = EnterpriseToolRepository()
         presentation_jobs = PresentationJobRepository()
@@ -190,14 +200,32 @@ class DshRuntimeApplication:
             authoritative_deliveries=authoritative_deliveries,
         )
         await self.claim_recovery.reconcile_all_active_claims()
+        if node.MULTI_NODE:
+            async def refresh():
+                await node.heartbeat(db, await self.probe_host())
+
+            await refresh()
+            self._cluster_tasks = [
+                asyncio.create_task(node.periodic(refresh, node.RENEW_SECONDS), name="movo-node"),
+                asyncio.create_task(node.periodic(
+                    self.claim_recovery.reconcile_all_active_claims, node.RECOVERY_SECONDS
+                ), name="movo-reconcile"),
+                asyncio.create_task(self.chat.poll_cancellations(self.tools), name="movo-cancel"),
+            ]
 
     async def stop(self) -> None:
+        for task in self._cluster_tasks:
+            task.cancel()
+        await asyncio.gather(*self._cluster_tasks, return_exceptions=True)
+        self._cluster_tasks.clear()
         if self.plugin_ui is not None:
             await self.plugin_ui.close()
         if self.chat is not None:
             await self.chat.shutdown()
         if self._transport is not None:
             await self._transport.close()
+        if node.MULTI_NODE:
+            await node.unregister(get_db())
         self.chat = None
         self.claim_recovery = None
         self.tools = None
