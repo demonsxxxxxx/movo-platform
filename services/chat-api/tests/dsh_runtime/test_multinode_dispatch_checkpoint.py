@@ -1,6 +1,7 @@
 """T11 / T27. Gateway authority, signed epochs and fail-closed restore."""
 import sys
 from types import SimpleNamespace
+from contextlib import ExitStack
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
@@ -14,7 +15,9 @@ from app.dsh_runtime.profile.checkpoint import (
 
 class GatewayAuthorityTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.multiple(node_identity, MULTI_NODE=True, NODE_ID="A", INSTANCE_ID="A1"))
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.multiple(node_identity, MULTI_NODE=True, NODE_ID="A", INSTANCE_ID="A1"))
         self.snapshot = SimpleNamespace(tenant_id="t", subject_user_id="u", profile_version="p")
         self.binding = {
             "kernel_session_id": "s", "binding_id": "b",
@@ -26,7 +29,7 @@ class GatewayAuthorityTests(IsolatedAsyncioTestCase):
 
         self.repo = SimpleNamespace(find=find, find_one=AsyncMock(return_value=self.binding))
         self.db = SimpleNamespace(agent_kernel_bindings=self.repo)
-        self.enterContext(patch.dict(sys.modules, {"app.core.db": SimpleNamespace(get_db=lambda: self.db)}))
+        patches.enter_context(patch.dict(sys.modules, {"app.core.db": SimpleNamespace(get_db=lambda: self.db)}))
 
     async def test_signed_credentials_stop_working_after_epoch_changes(self):
         common = {"tenant_id": "t", "user_id": "u", "profile_version": "p"}
@@ -66,6 +69,8 @@ class GatewayAuthorityTests(IsolatedAsyncioTestCase):
 
 class CheckpointTests(IsolatedAsyncioTestCase):
     def setUp(self):
+        patches = ExitStack()
+        self.addCleanup(patches.close)
         self.binding = {
             "checkpoint_message_id": "done", "restore_checkpoint_id": "done", "home_node": "A",
             "tenant_id": "t", "user_id": "u", "execution_location": "server", "conversation_id": "conv",
@@ -87,7 +92,7 @@ class CheckpointTests(IsolatedAsyncioTestCase):
             chat_messages=SimpleNamespace(find_one=AsyncMock(return_value={"seq": 2}), find=lambda *a: rows),
         )
         authorizer = SimpleNamespace(authorize_read=AsyncMock(return_value=SimpleNamespace(session={"_id": "conv"})))
-        self.enterContext(patch.dict(sys.modules, {
+        patches.enter_context(patch.dict(sys.modules, {
             "app.core.db": SimpleNamespace(get_db=lambda: self.db),
             "app.dsh_runtime.session_access": SimpleNamespace(SessionReadAuthorizer=lambda db: authorizer),
         }))

@@ -1,4 +1,5 @@
 """T11. No automatic replay of a dispatched external action on timeout."""
+from contextlib import ExitStack
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
@@ -11,9 +12,11 @@ from app.enterprise_capabilities.tools.contracts import EnterpriseActionReceipt
 
 class ExternalReceiptTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.enterContext(patch.object(node_identity, "MULTI_NODE", True))
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.object(node_identity, "MULTI_NODE", True))
         self.collection = AsyncMock()
-        self.enterContext(patch.object(repository, "get_db", return_value={
+        patches.enter_context(patch.object(repository, "get_db", return_value={
             name: self.collection for name in (
                 "enterprise_action_receipts", "enterprise_tool_approvals",
                 "enterprise_tool_audit", "enterprise_session_approval_grants",

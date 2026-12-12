@@ -19,6 +19,7 @@ def test_restart_sweep_finalizes_claim_when_resume_reports_missing_session() -> 
             calls.append((binding["binding_id"], message_id))
             return True
 
+        recovery._bindings = SimpleNamespace(clustered=False)
         recovery._coordinator = SimpleNamespace(restore=missing)
         recovery._finalize_orphaned_claim = finalize
         binding = {"binding_id": "old", "active_turn": {"message_id": "message-a"}}
