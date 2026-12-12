@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.dsh_runtime import node_identity
+from .checkpoint import CheckpointUnavailable, validated_source
 from .selected_plugin_scope import selected_plugin_scope
 
 import logging
@@ -39,6 +41,27 @@ class ConversationProfileSynchronizer:
         self._profiles = profiles
         self._coordinator = coordinator
 
+    async def take_over(
+        self, binding: dict[str, Any], *, tenant_id: str, user_id: str,
+    ) -> dict[str, Any]:
+        """Only a drained, explicitly delegated server session can move."""
+        if (
+            not node_identity.MULTI_NODE or binding.get("tenant_id") != tenant_id
+            or binding.get("transfer_to") != node_identity.NODE_ID
+            or binding.get("home_node") == node_identity.NODE_ID
+        ):
+            raise CheckpointUnavailable("No approved transfer for this node")
+        source = await validated_source(binding, user_id)
+        desired = await self._profiles.compile_model_profile(
+            tenant_id=tenant_id, user_id=user_id, conversation=True,
+            model_instance_id=binding["model_instance_id"] if binding["user_id"] == user_id else None,
+        )
+        await self._profiles.publish_snapshot(desired, actor_id=user_id, activate=False)
+        return await self._coordinator.replace_missing_binding(
+            {**source, "speaker_user_id": user_id},
+            profile_version=desired.profile_version, model_instance_id=desired.model_instance_id,
+        )
+
     async def synchronize(
         self,
         binding: dict[str, Any],
@@ -56,7 +79,7 @@ class ConversationProfileSynchronizer:
             # The business conversation and messages remain durable even when
             # the host's separate session volume was lost. A missing host
             # session cannot seed a successor; replace only at a turn boundary.
-            restored = binding
+            restored = await validated_source(binding, user_id) if node_identity.MULTI_NODE else binding
             missing_session = True
         previous_version = str(restored["profile_version"])
         previous_model_id = str(restored["model_instance_id"])

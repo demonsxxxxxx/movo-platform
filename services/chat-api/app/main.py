@@ -279,6 +279,12 @@ async def startup_event() -> None:
     settings = get_settings()
     init_db()
     db = get_db()
+    from app.dsh_runtime import node_identity
+    if node_identity.MULTI_NODE:
+        from app.dsh_runtime.cluster_preflight import check_cluster
+        await check_cluster(db, settings, node_identity.PEERS)
+        await db.sandbox_task_resources.create_index([("resource_node", 1), ("archive_pending", 1)])
+        await db.sandbox_task_audits.create_index([("resource_node", 1), ("cleanup_pending", 1)])
     await db.sandbox_task_audits.create_index("cleanup_pending")
     # Keep session history list query fast: find by user_id and sort by updated_at desc.
     await db.chat_sessions.create_index([("user_id", 1), ("updated_at", -1)])
@@ -468,14 +474,37 @@ async def health_check():
 async def readiness_check():
     """Readiness requires the out-of-process DSH kernel used by every chat turn."""
     from app.dsh_runtime.application import dsh_runtime_application
+    from app.dsh_runtime import node_identity
+    if node_identity.MULTI_NODE:
+        try:
+            await asyncio.wait_for(get_db().command("ping"), timeout=2)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Database is unavailable") from exc
     if not await dsh_runtime_application.probe_host():
         raise HTTPException(status_code=503, detail="DSH Runtime Host is unavailable")
+    if node_identity.MULTI_NODE:
+        free = node_identity.available_slots()
+        draining = node_identity.is_draining()
+        return {
+            "status": "ready", "service": "MOVO Backend", "agent_kernel": "dsh",
+            "dsh_host": "healthy", "database": "healthy", "draining": draining,
+            "available_slots": free, "accepting_new": not draining and free > 0,
+        }
     return {
         "status": "ready",
         "service": "MOVO Backend",
         "agent_kernel": "dsh",
         "dsh_host": "healthy",
     }
+
+
+@app.get("/ready/new")
+async def admission_readiness():
+    """Separate new-session routing from in-flight RPC, cancellation and historical reads."""
+    state = await readiness_check()
+    if not state.get("accepting_new", True):
+        raise HTTPException(status_code=503, detail="Not accepting new sessions")
+    return state
 
 @app.get("/")
 async def root():

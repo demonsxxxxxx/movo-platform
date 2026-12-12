@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.dsh_runtime.bindings import KernelBindingRepository
@@ -23,6 +24,9 @@ from app.dsh_runtime.turn_finalization import (
     TurnAssistantProjection,
     TurnStateFinalizer,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class TurnTerminalRecovery:
@@ -48,6 +52,10 @@ class TurnTerminalRecovery:
         self._coordinator = RuntimeCoordinator(gateway, bindings, events=events)
 
     async def ingest_once(self, *, binding: dict[str, Any], message_id: str) -> bool:
+        if getattr(self._bindings, "clustered", False) is True:
+            # Live owners have their own writer. Reading or retrying a POST
+            # must never resume or ingest a local Host journal in cluster mode.
+            return False
         native_events = await self._gateway.events_once(
             str(binding["kernel_session_id"]), int(binding.get("event_cursor") or 0)
         )
@@ -104,6 +112,8 @@ class TurnTerminalRecovery:
     async def finalize_persisted_terminal(
         self, *, binding: dict[str, Any], message_id: str
     ) -> bool:
+        if getattr(self._bindings, "clustered", False) is True:
+            return False
         rows = await self._events.all_for_message(
             message_id,
             tenant_id=str(binding["tenant_id"]),
@@ -138,7 +148,10 @@ class TurnTerminalRecovery:
         return True
 
     async def reconcile_all_active_claims(self) -> int:
-        """Sweep every running durable claim after a process restart.
+        """Sweep expired cluster leases or running single-node claims.
+
+        Cluster reconciliation only replays acknowledged publications and
+        never performs local Host recovery. The following describes legacy mode.
 
         The sweep predicate is exactly ``{"current": true,
         "active_turn.claim_state": "running", "active_turn.status":
@@ -171,12 +184,66 @@ class TurnTerminalRecovery:
             "active_turn.claim_state": "running",
             "active_turn.status": "running",
         }
+        if getattr(self._bindings, "clustered", False) is True:
+            query = self._bindings.expired_claims()
         if conversation_id:
             query["conversation_id"] = conversation_id
         collection = self._bindings._collection
-        return [row async for row in collection.find(query)]
+        cursor = collection.find(query)
+        if getattr(self._bindings, "clustered", False) is True:
+            # Process the oldest claims first. Competing sweepers still need
+            # to win the individual version/expiry CAS below.
+            cursor = cursor.sort("active_turn.lease_until", 1).limit(100)
+        return [row async for row in cursor]
+
+    async def _reconcile_expired(self, binding: dict[str, Any]) -> bool:
+        if not (binding.get("active_turn") or {}).get("message_id"):
+            return False
+        recovered = await self._bindings.take_expired(binding)
+        if recovered is None:
+            return False
+        active = recovered["active_turn"]
+        message_id = active["message_id"]
+        await self._events.replay_pending(recovered)
+        scope = {"tenant_id": recovered["tenant_id"], "user_id": recovered["user_id"]}
+        placeholder = await self._conversations.message(message_id, **scope)
+        recovered["no_placeholder"] = placeholder is None
+        status = active.get("terminal_status")
+        if not status and active.get("cancel_confirmed_at"):
+            status = "cancelled"
+        if not status:
+            # Losing a lease proves neither external failure nor successful
+            # cancellation. Keep protected history, block future dispatch,
+            # and leave the receipt audit for explicit reconciliation.
+            recovered["interrupted"] = True
+            status = "failed"
+        rows = [] if active.get("result_ref") else await self._events.all_for_message(message_id, **scope)
+        intervention = self._browser_intervention(rows)
+        assistant = None
+        if placeholder is not None and not active.get("result_ref"):
+            history = self._compact_history_events(rows)
+            if recovered.get("interrupted"):
+                from app.dsh_runtime.conversation.terminal_projection import terminal_event
+                failure = terminal_event(message_id, "failed", rows)
+                failure["payload"]["reason"] = "lease_expired_reconciliation_required"
+                history.append(failure)
+            assistant = TurnAssistantProjection(
+                content=self._assistant_text(rows), execution_events=history,
+            )
+        await self._finalizer.finalize(
+            binding=recovered, message_id=message_id, status=status, assistant=assistant,
+            clear_conversation=not (status == "completed" and intervention is not None),
+            intervention=intervention,
+        )
+        return True
 
     async def _reconcile_claim(self, binding: dict[str, Any]) -> bool:
+        if getattr(self._bindings, "clustered", False) is True:
+            try:
+                return await self._reconcile_expired(binding)
+            except Exception:
+                logger.exception("lease reconciliation pending", extra={"binding_id": binding.get("binding_id")})
+                return False
         message_id = str((binding.get("active_turn") or {}).get("message_id") or "")
         try:
             binding = await self._coordinator.restore(binding)
@@ -251,6 +318,10 @@ class TurnTerminalRecovery:
 
     async def recover(self, binding: dict[str, Any]) -> dict[str, Any]:
         """Repair a stale lock only when its durable event log proves termination."""
+
+        if getattr(self._bindings, "clustered", False) is True:
+            # Only the bounded periodic reconciler may compete for expiry.
+            return binding
 
         message_id = str((binding.get("active_turn") or {}).get("message_id") or "")
         if not message_id:
