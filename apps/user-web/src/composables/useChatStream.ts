@@ -48,6 +48,8 @@ export interface ChatStreamHandle {
   sessionId: string | null
   /** Per-turn message id (returned via X-Message-Id header on stream start) */
   messageId: string | null
+  /** Only a server-issued version can target a clustered cancellation. */
+  turnEpoch?: number
   /** Effective user-message id: the X-User-Message-Id response header when the
    *  server returned one, otherwise the requested opts.userMessageId. Optional
    *  because non-chat resume handles (taskResume) never send the header. */
@@ -128,6 +130,8 @@ export function startChatStream(
         opts.onSessionId?.(sid)
       }
       const mid = resp.headers.get('X-Message-Id')
+      const epoch = Number(resp.headers.get('X-Turn-Epoch'))
+      if (Number.isSafeInteger(epoch) && epoch > 0) handle.turnEpoch = epoch
       if (mid) {
         handle.messageId = mid
         opts.onMessageId?.(mid)
@@ -207,7 +211,11 @@ export function startChatStream(
   return handle
 }
 
-export async function cancelChat(sessionId: string, authToken?: string | null): Promise<boolean> {
+export async function cancelChat(
+  sessionId: string,
+  authToken?: string | null,
+  target?: { messageId: string, epoch: number },
+): Promise<boolean> {
   if (!sessionId) return false
   try {
     const resp = await fetch('/askai-api/api/chat/cancel', {
@@ -216,11 +224,18 @@ export async function cancelChat(sessionId: string, authToken?: string | null): 
         'Content-Type': 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
-      body: JSON.stringify({ session_id: sessionId }),
+      body: JSON.stringify({
+        session_id: sessionId,
+        ...(target ? { message_id: target.messageId, epoch: target.epoch } : {}),
+      }),
       keepalive: true,
     })
     if (!resp.ok) return false
     const payload = await resp.json().catch(() => null)
+    if (target) {
+      return payload?.code === 0 && payload.data?.message_id === target.messageId &&
+        payload.data.epoch === target.epoch && ['stopping', 'cancelled'].includes(payload.data.status)
+    }
     return payload?.code === 0
   } catch {
     return false
@@ -235,6 +250,9 @@ export async function fetchChatMessageEvents(
   events: ExecutionEventV3[]
   next_index: number
   next_cursor: number
+  epoch?: number
+  stopping?: boolean
+  has_more?: boolean
   status: string
   live: boolean
 }> {
@@ -246,7 +264,7 @@ export async function fetchChatMessageEvents(
     headers,
   })
   notifyAuthExpiredFromResponse(resp, Boolean(opts.authToken))
-  if (!resp.ok) throw new Error(`Recover failed: ${resp.status}`)
+  if (!resp.ok) throw new ChatStreamHttpError(resp.status, null, `Recover failed: ${resp.status}`)
   const payload = await resp.json()
   const data = payload?.data || {}
   return {
@@ -254,7 +272,10 @@ export async function fetchChatMessageEvents(
     next_index: typeof data.next_index === 'number' ? data.next_index : after,
     next_cursor: typeof data.next_cursor === 'number'
       ? data.next_cursor
-      : (typeof data.next_index === 'number' ? data.next_index : after),
+      : after,
+    epoch: Number.isSafeInteger(data.epoch) && data.epoch > 0 ? data.epoch : undefined,
+    stopping: data.stopping === true,
+    has_more: data.has_more === true,
     status: String(data.status || 'live'),
     live: Boolean(data.live),
   }

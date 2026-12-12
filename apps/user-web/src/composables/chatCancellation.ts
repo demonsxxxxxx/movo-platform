@@ -43,6 +43,7 @@ export async function stopChatGeneration(
   pane.authResumeController = null
   pane.stopping = true
   const handle = pane.activeStream
+  const operation = pane.operationId
   if (!handle) {
     // Billing and attachment preflight have not created a server turn yet.
     releaseStoppedPane(pane, setRunning, true)
@@ -50,6 +51,18 @@ export async function stopChatGeneration(
   }
 
   await handle.ready
+  if (operation !== pane.operationId || pane.activeStream !== handle) return false
+  if (handle.turnEpoch !== undefined) {
+    // Acknowledgement only records intent. Keep the original stream/replay
+    // alive so a concurrent completion, failure or confirmed stop can win.
+    const accepted = !!handle.sessionId && !!handle.messageId &&
+      await cancelChat(handle.sessionId, pane.activeAuthToken, {
+        messageId: handle.messageId, epoch: handle.turnEpoch,
+      })
+    if (operation !== pane.operationId || pane.activeStream !== handle) return false
+    if (!accepted) pane.stopping = false
+    return accepted
+  }
   const activeAssistant =
     (pane.activeAssistantMessageId
       ? pane.messages.find((message) => message._id === pane.activeAssistantMessageId)
@@ -63,6 +76,7 @@ export async function stopChatGeneration(
   }
 
   const cancelled = await cancelChat(conversationId, pane.activeAuthToken)
+  if (operation !== pane.operationId || pane.activeStream !== handle) return false
   if (!cancelled) {
     pane.stopping = false
     return false
@@ -72,6 +86,7 @@ export async function stopChatGeneration(
     handle.done.catch(() => undefined),
     new Promise<void>((resolve) => setTimeout(resolve, 2000)),
   ])
+  if (operation !== pane.operationId || pane.activeStream !== handle) return true
   releaseStoppedPane(pane, setRunning)
   return true
 }

@@ -33,6 +33,12 @@ class ActiveCapabilityExecutions:
     def unregister(self, action_id: str) -> None:
         self._items.pop(action_id, None)
 
+    def has_active(self, conversation_id: str) -> bool:
+        return any(
+            item.conversation_id == conversation_id and not item.task.done()
+            for item in self._items.values()
+        )
+
     def cancel_conversation(self, conversation_id: str) -> int:
         cancelled = 0
         for execution in list(self._items.values()):
