@@ -255,6 +255,44 @@ test('cold attach streams every event type across fragmented UTF-8 chunks and re
   await handle.done
 })
 
+test('disconnect after headers preserves the authoritative cursor and rejects foreign frames', async () => {
+  const recorded = makeRecorded()
+  const script = scriptedFetch([
+    new Response(new ReadableStream({ start(controller) { controller.error(new Error('node drained')) } })),
+    sseResponse(frame('execution', executionPayload({ session_id: 'another-session' }), 'foreign')),
+    openSseResponse(frame('execution', executionPayload(), 'committed')),
+  ])
+  const handle = harness(recorded, { fetchImpl: script.impl, afterCursor: 'from-snapshot' })
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.equal(script.calls.length, 3)
+  for (const call of script.calls) {
+    assert.equal(call.url, LIVE_URL + '?after=from-snapshot')
+    assert.equal(call.headers['Last-Event-ID'], undefined)
+  }
+  assert.equal(recorded.malformed.length, 1)
+  assert.equal(recorded.execution.length, 1)
+  assert.equal(handle.cursor(), 'committed')
+  handle.stop()
+})
+
+test('synchronous fresh reopen after a control frame is not lost during reader cleanup', async () => {
+  const script = scriptedFetch([
+    sseResponse(frame('thread.changed', threadChangedPayload('cursor_invalid'))),
+    openSseResponse(frame('execution', executionPayload(), 'fresh')),
+  ])
+  const handle = startSessionLiveStream({
+    sessionId: SESSION,
+    paneKey: PANE,
+    fetchImpl: script.impl,
+    onThreadChanged: () => handle.openFreshStream('new-position'),
+  })
+  await new Promise<void>((resolve) => setTimeout(resolve, 20))
+  assert.equal(script.calls.length, 2)
+  assert.equal(script.calls[1]?.url, LIVE_URL + '?after=new-position')
+  assert.equal(handle.cursor(), 'fresh')
+  handle.stop()
+})
+
 test('transient disconnect retries with Last-Event-ID and capped exponential backoff', async () => {
   const recorded = makeRecorded()
   const sleeps: number[] = []

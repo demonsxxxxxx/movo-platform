@@ -97,6 +97,12 @@ async def stream_session_live(
                     after=resume_after,
                     known_member_fingerprint=known_fingerprint,
                 )
+                # Revalidate after the journal scan. Emit one bounded batch per
+                # checked write, avoiding a membership round trip per token.
+                if result.frames:
+                    await authorizer.authorize_read(
+                        session_id, tenant_id=tenant_id, user_id=user_id
+                    )
             except SessionReadDeniedError:
                 # Mid-stream access loss: at most one terminal frame, then
                 # close. The durable soft-removal is identical for leave and
@@ -110,8 +116,7 @@ async def stream_session_live(
                 yield result.frames[0].render()
                 return
             if result.frames:
-                for frame in result.frames:
-                    yield frame.render()
+                yield "".join(frame.render() for frame in result.frames)
                 last_emitted = time.monotonic()
             elif time.monotonic() - last_emitted >= service.heartbeat_seconds:
                 # At most once per heartbeat interval; proves liveness

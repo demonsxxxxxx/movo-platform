@@ -96,6 +96,12 @@ class ConversationRepository:
         await self._messages.create_index(
             [("main_id", 1), ("user_id", 1), ("session_id", 1), ("seq", 1)],
         )
+        # The unique sequence index is partial, so Mongo cannot use it for
+        # this read of both legacy unsequenced and current messages.
+        await self._messages.create_index(
+            [("main_id", 1), ("session_id", 1), ("seq", -1)],
+            name="session_latest_message",
+        )
         await self._sessions.create_index(
             [("main_id", 1), ("share_token_hash", 1)],
             unique=True,
@@ -170,7 +176,10 @@ class ConversationRepository:
             )
         return samples
 
-    async def create(self, *, tenant_id: str, user_id: str, title: str) -> dict[str, Any]:
+    async def create(
+        self, *, tenant_id: str, user_id: str, title: str,
+        conversation_id: str | None = None,
+    ) -> dict[str, Any]:
         now = datetime.utcnow()
         document = {
             "user_id": user_id,
@@ -187,7 +196,16 @@ class ConversationRepository:
             "share_expires_at": None,
             "share_revoked_at": None,
         }
-        result = await self._sessions.insert_one(document)
+        if conversation_id is not None:
+            # An admission can reserve a stable session id before insert. Only
+            # the reservation owner may supply it; never adopt another scope.
+            document["_id"] = ObjectId(conversation_id)
+        try:
+            result = await self._sessions.insert_one(document)
+        except DuplicateKeyError:
+            if conversation_id is None:
+                raise
+            return await self.owned(conversation_id, tenant_id=tenant_id, user_id=user_id)
         document["_id"] = result.inserted_id
         return document
 
@@ -220,6 +238,16 @@ class ConversationRepository:
         # compatibility with the existing runtime callers.
         return await self._messages.find_one(
             {"message_id": message_id, "main_id": tenant_id}
+        )
+
+    async def latest_for_live_digest(
+        self, tenant_id: str, conversation_id: str,
+    ) -> dict[str, Any] | None:
+        """Fetch the revision preimage without reading every attachment and event."""
+        return await self._messages.find_one(
+            {"main_id": tenant_id, "session_id": ObjectId(conversation_id)},
+            {"_id": 0, "message_id": 1, "seq": 1, "content": 1},
+            sort=[("seq", -1)],
         )
 
     async def list_messages(
@@ -377,6 +405,12 @@ class ConversationRepository:
                     raise UserMessageIdConflict(
                         conversation_id=conversation_id, message_id=message_id
                     ) from None
+                if (
+                    str(existing.get("main_id")) != tenant_id
+                    or str(existing.get("user_id")) != user_id
+                    or str(existing.get("session_id")) != conversation_id
+                ):
+                    raise ValueError("message id belongs to another Conversation") from None
                 return existing
             # Not the message-id idempotency case: a concurrent writer took
             # the same (main_id, session_id, seq) slot. Typed and retryable,
