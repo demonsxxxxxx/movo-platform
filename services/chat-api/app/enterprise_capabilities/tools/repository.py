@@ -4,8 +4,10 @@ import hashlib
 from typing import Any
 
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.core.db import get_db
+from app.dsh_runtime import node_identity
 
 from .observability import tool_stage
 
@@ -18,6 +20,10 @@ from .contracts import (
 from .persistence_codec import restore_json_field, store_json_field
 
 
+class UnconfirmedExternalAction(RuntimeError):
+    """An equivalent external action has not yet reported a definitive outcome."""
+
+
 class EnterpriseToolRepository:
     RECEIPTS = "enterprise_action_receipts"
     APPROVALS = "enterprise_tool_approvals"
@@ -27,6 +33,11 @@ class EnterpriseToolRepository:
     async def ensure_indexes(self) -> None:
         db = get_db()
         await db[self.RECEIPTS].create_index("action_id", unique=True)
+        if node_identity.MULTI_NODE:
+            await db[self.RECEIPTS].create_index(
+                "operation_digest", unique=True, name="one_unconfirmed_external_effect",
+                partialFilterExpression={"review_required": True, "operation_digest": {"$type": "string"}},
+            )
         await db[self.RECEIPTS].create_index("idempotency_key", unique=True)
         await db[self.RECEIPTS].create_index([("tenant_id", 1), ("user_id", 1), ("created_at", -1)])
         await db[self.APPROVALS].create_index("action_id", unique=True)
@@ -61,11 +72,19 @@ class EnterpriseToolRepository:
         try:
             document = store_json_field(receipt.model_dump(mode="python"), "result")
             document["execution_owner"] = receipt.execution_owner
+            if receipt.request_digest:
+                document["request_digest"] = receipt.request_digest
+                # An executor can disappear after sending, before recording the outcome.
+                document["review_required"] = receipt.review_required
+                if receipt.review_required:
+                    document["operation_digest"] = receipt.operation_digest
             await get_db()[self.RECEIPTS].insert_one(document)
             return receipt
-        except Exception:
+        except Exception as exc:
             concurrent = await self.receipt_by_idempotency(receipt.idempotency_key)
             if concurrent is None:
+                if receipt.review_required and isinstance(exc, DuplicateKeyError):
+                    raise UnconfirmedExternalAction("Check the previous external action receipt before retrying") from exc
                 raise
             return concurrent
 
@@ -77,6 +96,7 @@ class EnterpriseToolRepository:
         status: str,
         result: dict[str, Any] | None = None,
         error: str = "",
+        uncertain: bool = False,
     ) -> EnterpriseActionReceipt:
         row = await get_db()[self.RECEIPTS].find_one_and_update(
             {"action_id": action_id, "status": "running"},
@@ -84,6 +104,7 @@ class EnterpriseToolRepository:
                 "status": status,
                 "result_json": store_json_field({"result": dict(result or {})}, "result")["result_json"],
                 "error": error[:2000],
+                **({} if uncertain else {"review_required": False}),
                 "updated_at": utc_now(),
             }},
             return_document=ReturnDocument.AFTER,

@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.enterprise_capabilities.data.script_environment_help import SCRIPT_WORKSPACE_SYSTEM_INSTRUCTION
+from app.dsh_runtime.dispatch_fence import DispatchDenied, require_dispatch
 from app.llm.base import BaseLLMClient
 from app.llm.configured_models import (
     ModelConfigError,
@@ -84,7 +85,10 @@ class ModelGatewayService:
             log_tool_offer(session_id=request.sessionId or "", profile_version=request.profileVersion,
                            model_id=request.modelInstanceId, model_name=request.model,
                            incoming=request.tools, visible=tools, knowledge_only=request.knowledgeQaEnabled)
+            await require_dispatch(request.sessionId, claims)
             response = await client.ainvoke(messages, **kwargs)
+        except DispatchDenied as exc:
+            raise ModelGatewayFailure("inactive_turn", str(exc), retryable=False) from exc
         except ModelConfigError as exc:
             raise ModelGatewayFailure(
                 "model_configuration_invalid",
@@ -137,13 +141,23 @@ class ModelGatewayService:
                        model_id=request.modelInstanceId, model_name=request.model,
                        incoming=request.tools, visible=tools, knowledge_only=request.knowledgeQaEnabled)
 
+        async def authorize_attempt() -> None:
+            try:
+                await require_dispatch(request.sessionId, claims)
+            except DispatchDenied as exc:
+                raise ModelGatewayFailure("inactive_turn", str(exc), retryable=False) from exc
+
+        await authorize_attempt()
+
         async def iterator() -> AsyncIterator[dict[str, Any]]:
             usage: dict[str, int] = {}
             tool_calls: dict[int, dict[str, str]] = {}
             raw_count = 0
             try:
                 saw_text = False
-                async for chunk in nonempty_model_stream(client, messages, kwargs, model=request.model):
+                async for chunk in nonempty_model_stream(
+                    client, messages, kwargs, model=request.model, before_attempt=authorize_attempt,
+                ):
                     content = chunk.content
                     text = content if isinstance(content, str) else str(content or "")
                     if text:
@@ -177,6 +191,8 @@ class ModelGatewayService:
                 if usage:
                     yield {"type": "usage", "usage": usage}
                 yield {"type": "finish", "reason": {"kind": "tool-calls" if valid_calls else "stop"}}
+            except ModelGatewayFailure as exc:
+                yield {"type": "error", "error": {"code": exc.code, "message": str(exc), "retryable": False}}
             except Exception as exc:
                 code, retryable = (
                     ("empty_model_response", True)

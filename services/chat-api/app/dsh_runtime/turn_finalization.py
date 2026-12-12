@@ -41,7 +41,11 @@ class TurnAssistantProjection:
 class TurnStateFinalizer:
     """The sole terminal-completion coordinator for every DSH turn exit path.
 
-    ``clear_conversation=True`` order: (1) persist and flush the sequenced
+    In cluster mode, stage the immutable result and win its binding CAS
+    before publishing. Keep admission locked until all projections finish,
+    so recovery can repeat the exact result even after an abrupt exit.
+
+    Single-node ``clear_conversation=True`` order: (1) persist and flush the sequenced
     terminal event, (2) persist the assistant projection, (3) transition the
     binding to terminal, (4) clear the session ``active_run``.
     ``clear_conversation=False`` (browser-intervention suspension) performs
@@ -71,15 +75,53 @@ class TurnStateFinalizer:
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError(f"unsupported terminal DSH turn status: {status}")
 
+        clustered = getattr(self._bindings, "clustered", False) is True
+        active = binding.get("active_turn") or {}
+        if clustered:
+            if active.get("status") in {"completed", "failed", "cancelled"}:
+                # Cluster mode releases the binding last. A subsequent read
+                # never needs to touch any projection for that terminal.
+                return
+            if active.get("message_id") != message_id or not await self._bindings.owns_turn(binding):
+                raise TurnFinalizationRetryableError("turn ownership lost")
         if flush is not None:
             await self._step(flush, "persist and flush the terminal event")
-        if assistant is not None:
+        delivered = []
+        recovering = clustered and active.get("claim_state") == "reconciling"
+        if clustered and active.get("result_ref"):
+            # Reconciliation must use the winner's payload, including its
+            # original file references. Never republish a local directory.
+            if not recovering:
+                raise TurnFinalizationRetryableError("terminal publication already in progress")
+            saved = await self._bindings.committed_result(binding)
+            status = saved["status"]
+            clear_conversation = saved["clear"]
+            intervention = saved["intervention"]
+            delivered = saved["delivered"]
+            binding["interrupted"] = saved.get("interrupted", False)
+            assistant = TurnAssistantProjection(**saved["assistant"]) if saved["assistant"] else None
+        elif assistant is not None and not recovering:
             delivered = await self._step(
                 lambda: deliver_personal_outputs(
                     binding, message_id, include_turn_directory=status == "completed" and clear_conversation,
                 ),
                 "publish workspace outputs",
             )
+        if clustered and not active.get("result_ref"):
+            await self._step(
+                lambda: self._bindings.commit_result(binding, message_id, {
+                    "status": status, "clear": clear_conversation,
+                    "intervention": intervention, "delivered": delivered,
+                    "interrupted": bool(binding.get("interrupted")),
+                    "assistant": None if assistant is None else {
+                        "content": assistant.content,
+                        "execution_events": assistant.execution_events,
+                        "evidence_bundles": assistant.evidence_bundles,
+                    },
+                }),
+                "commit the fenced result reference",
+            )
+        if assistant is not None:
             await self._step(
                 lambda: self._conversations.update_assistant_projection(
                     message_id=message_id,
@@ -109,7 +151,7 @@ class TurnStateFinalizer:
                 # be rebuilt without blocking the user's turn.
                 logger.exception("failed to index plugin execution audit")
         ensure_terminal = getattr(self._conversations, "ensure_assistant_terminal", None)
-        if ensure_terminal is not None:
+        if ensure_terminal is not None and not (recovering and binding.get("no_placeholder")):
             await self._step(
                 lambda: ensure_terminal(message_id=message_id, tenant_id=str(binding["tenant_id"]), status=status),
                 "persist the assistant terminal state",
@@ -126,10 +168,11 @@ class TurnStateFinalizer:
                 ),
                 "archive and release the code execution task",
             )
-        await self._step(
-            lambda: self._finish_binding(binding, message_id, status),
-            "transition the binding to terminal",
-        )
+        if not clustered:
+            await self._step(
+                lambda: self._finish_binding(binding, message_id, status),
+                "transition the binding to terminal",
+            )
         if clear_conversation:
             await self._step(
                 lambda: self._conversations.clear_active_run(
@@ -157,13 +200,22 @@ class TurnStateFinalizer:
                 "suspend the session active_run",
             )
 
+        if clustered:
+            await self._step(
+                lambda: self._finish_binding(binding, message_id, status),
+                "release the committed binding",
+            )
+
     async def _finish_binding(
         self, binding: dict[str, Any], message_id: str, status: str
     ) -> None:
         transitioned = await self._bindings.finish_turn(
-            str(binding["binding_id"]), message_id=message_id, status=status
+            str(binding["binding_id"]), message_id=message_id, status=status,
+            **({"binding": binding} if getattr(self._bindings, "clustered", False) is True else {}),
         )
         if transitioned is False:
+            if getattr(self._bindings, "clustered", False) is True:
+                raise TurnFinalizationRetryableError("lease changed during terminal projection")
             current = await self._bindings.current(
                 str(binding["conversation_id"]),
                 tenant_id=str(binding["tenant_id"]),

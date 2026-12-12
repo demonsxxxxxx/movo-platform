@@ -103,7 +103,14 @@ class DurableProjectionWriter:
                         batch, deadline = [], None
                     continue
                 if isinstance(item, _FlushBarrier):
-                    await self._persist(batch)
+                    try:
+                        await self._persist(batch)
+                    except BaseException as exc:
+                        # The active barrier is no longer in the queue. Reject
+                        # its waiter too when the batch loses its write lease.
+                        if not item.future.done():
+                            item.future.set_exception(exc)
+                        raise
                     batch, deadline = [], None
                     if not item.future.done():
                         item.future.set_result(None)

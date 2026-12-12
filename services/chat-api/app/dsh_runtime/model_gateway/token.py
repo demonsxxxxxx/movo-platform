@@ -19,6 +19,7 @@ class ModelGatewayClaims:
     issued_at: int
     expires_at: int
     user_id: str = ""
+    turn_proofs: tuple[str, ...] = ()
 
 
 class ModelGatewayTokenService:
@@ -30,7 +31,10 @@ class ModelGatewayTokenService:
         self._key = hashlib.sha256(secret.encode("utf-8")).digest()
         self._ttl_seconds = ttl_seconds
 
-    def issue(self, *, tenant_id: str, profile_version: str, model_instance_id: str, user_id: str = "") -> str:
+    def issue(
+        self, *, tenant_id: str, profile_version: str, model_instance_id: str,
+        user_id: str = "", turn_proofs: tuple[str, ...] = (),
+    ) -> str:
         now = int(time.time())
         payload = {
             "aud": "askai-model-gateway",
@@ -42,6 +46,8 @@ class ModelGatewayTokenService:
             "exp": now + self._ttl_seconds,
             "jti": secrets.token_hex(8),
         }
+        if turn_proofs:
+            payload["turn_proofs"] = turn_proofs
         encoded = self._encode(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         signature = self._encode(hmac.new(self._key, encoded.encode("ascii"), hashlib.sha256).digest())
         return f"{encoded}.{signature}"
@@ -66,6 +72,7 @@ class ModelGatewayTokenService:
             model_instance_id=str(payload["model_instance_id"]),
             issued_at=int(payload["iat"]),
             expires_at=int(payload["exp"]),
+            turn_proofs=tuple(payload.get("turn_proofs", ())),
             user_id=str(payload.get("user_id") or ""),
         )
 

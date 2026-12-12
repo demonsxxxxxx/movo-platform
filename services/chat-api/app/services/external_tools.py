@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -457,6 +457,8 @@ class ExternalToolService:
         arguments: Dict[str, Any] | None = None,
         actor_user_id: str = "",
         language: str = "zh",
+        idempotency_key: str = "",
+        before_dispatch: Callable[[], Awaitable[None]] | None = None,
     ) -> Dict[str, Any]:
         """Execute an enabled enterprise tool from the runtime path.
 
@@ -492,6 +494,8 @@ class ExternalToolService:
                 raise ValueError("MCP 未选择可用工具，请先在工具配置中选择允许 Agent 使用的 MCP 工具")
             if tool_name not in enabled:
                 raise ValueError(f"MCP 工具未启用：{tool_name}")
+            if before_dispatch is not None:
+                await before_dispatch()
             result = await self._mcp_jsonrpc(
                 tool,
                 "tools/call",
@@ -515,7 +519,11 @@ class ExternalToolService:
             )
             return outcome
         resolved_input = self._build_http_runtime_input(tool, args)
-        result = await self._test_http(tool, resolved_input)
+        if before_dispatch is not None:
+            await before_dispatch()
+        result = await self._test_http(
+            tool, resolved_input, **({"idempotency_key": idempotency_key} if idempotency_key else {}),
+        )
         result["durationMs"] = int((time.monotonic() - started) * 1000)
         logger.info(
             "external_tool_runtime_execute_result main_id=%s tool_id=%s provider_type=http success=%s message=%s duration_ms=%s",
@@ -584,8 +592,16 @@ class ExternalToolService:
             },
         )
 
-    async def _test_http(self, tool: Dict[str, Any], test_input: Dict[str, Any]) -> Dict[str, Any]:
+    async def _test_http(
+        self, tool: Dict[str, Any], test_input: Dict[str, Any], *, idempotency_key: str = "",
+    ) -> Dict[str, Any]:
         resolved = self._resolve_http_request(tool, test_input)
+        if idempotency_key:
+            # Only the server-generated key may reach the downstream API.
+            resolved["headers"] = {
+                k: v for k, v in resolved["headers"].items() if k.lower() != "idempotency-key"
+            }
+            resolved["headers"]["Idempotency-Key"] = idempotency_key
         if resolved["executionMode"] == "plugin_gateway":
             result = await self._test_http_via_plugin_gateway(tool, resolved)
         else:

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 from collections import defaultdict
 from typing import Any
 
+from app.dsh_runtime import node_identity
+from app.dsh_runtime.dispatch_fence import DispatchDenied, require_dispatch
 from app.dsh_runtime.profile.store import RuntimeProfileStore
 from app.dsh_runtime.profile.tools import ToolProfileDefinition
 from app.dsh_runtime.tool_gateway import ToolGatewayClaims
@@ -33,7 +37,7 @@ from app.enterprise_capabilities.delivery import (
 from .contracts import ApprovalAskRequest, EnterpriseActionReceipt, EnterpriseApproval, ToolExecuteRequest
 from .approval_events import approval_requested_event, approval_resolved_event
 from .approval_scope import approval_scope
-from .repository import EnterpriseToolRepository
+from .repository import EnterpriseToolRepository, UnconfirmedExternalAction
 from .result_compaction import compact_tool_result
 from .execution_timeout import (
     ExecutionActivity,
@@ -75,6 +79,9 @@ class EnterpriseToolService:
         self._presentation_jobs = presentation_jobs or PresentationJobRepository()
         self._signals: dict[str, asyncio.Event] = defaultdict(asyncio.Event)
         self._active_executions = ActiveCapabilityExecutions()
+
+    def has_active_executions(self, conversation_id: str) -> bool:
+        return self._active_executions.has_active(conversation_id)
 
     async def cancel_conversation(
         self,
@@ -257,13 +264,43 @@ class EnterpriseToolService:
             raise ToolControlPlaneTimeout('Tool gateway deadline exceeded; check the recorded outcome before retrying') from exc
 
     async def _execute_authorized(self, request, claims, tool, binding):
+        clustered = node_identity.MULTI_NODE
+        active_turn = dict(binding.get("active_turn") or {})
+        message_id = str(active_turn.get("message_id") or "")
+        digest = operation_digest = ""
+        if clustered:
+            if not request.idempotencyKey.strip() or not request.actionId.strip() or not message_id:
+                raise ToolPolicyDenied("Missing stable action identity")
+            # Keep retries stable across runtime/epoch changes, but reject changed inputs.
+            operation_digest = hashlib.sha256(json.dumps([
+                claims.tenant_id, claims.user_id, binding["conversation_id"],
+                request.toolName, request.arguments,
+            ], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+            digest = hashlib.sha256(json.dumps([
+                operation_digest, message_id, request.actionId,
+            ]).encode()).hexdigest()
+
+        def validate_receipt(row: EnterpriseActionReceipt) -> None:
+            if (
+                row.action_id != request.actionId or row.tool_name != request.toolName
+                or row.tenant_id != claims.tenant_id or row.user_id != claims.user_id
+                or row.conversation_id != str(binding["conversation_id"])
+                or (clustered and row.request_digest != digest)
+            ):
+                raise ToolPolicyDenied("idempotency key is bound to another action")
+
         existing = await self._repository.receipt_by_idempotency(request.idempotencyKey)
         if existing is not None:
-            if existing.action_id != request.actionId or existing.tool_name != request.toolName:
-                raise ToolPolicyDenied("idempotency key is bound to another action")
+            validate_receipt(existing)
             return await wait_for_receipt(self._repository, request.idempotencyKey) if existing.status == 'running' else existing
         if self._approval_required(tool, request.arguments):
             approval = await self._repository.approval(request.actionId)
+            if clustered and approval is not None and (
+                approval.tenant_id != claims.tenant_id or approval.user_id != claims.user_id
+                or approval.conversation_id != binding["conversation_id"] or approval.message_id != message_id
+                or approval.tool_name != request.toolName or approval.arguments != request.arguments
+            ):
+                raise ToolPolicyDenied("approval is bound to another action")
             if approval is None or approval.status != "approved":
                 scope = approval_scope(tool, request.arguments)
                 grant = await self._repository.active_session_grant(
@@ -278,6 +315,9 @@ class EnterpriseToolService:
         execution_owner = uuid4().hex
         receipt = EnterpriseActionReceipt(
             execution_owner=execution_owner,
+            request_digest=digest,
+            operation_digest=operation_digest,
+            review_required=clustered and tool.source_type != "internal",
             action_id=request.actionId,
             idempotency_key=request.idempotencyKey,
             tenant_id=claims.tenant_id,
@@ -288,13 +328,15 @@ class EnterpriseToolService:
             tool_name=tool.name,
             status="running",
         )
-        receipt = await self._repository.start_receipt(receipt)
+        try:
+            receipt = await self._repository.start_receipt(receipt)
+        except UnconfirmedExternalAction as exc:
+            raise ToolPolicyDenied(str(exc)) from exc
+        validate_receipt(receipt)
         if receipt.status != "running":
             return receipt
         if receipt.execution_owner != execution_owner:
             return await wait_for_receipt(self._repository, request.idempotencyKey)
-        active_turn = dict(binding.get("active_turn") or {})
-        message_id = str(active_turn.get("message_id") or "")
         if tool.delivery_mode == "authoritative_markdown" and self._authoritative_deliveries is not None:
             reused_result = await reuse_accepted_delivery(
                 self._authoritative_deliveries,
@@ -336,6 +378,10 @@ class EnterpriseToolService:
             request.actionId,
             str(binding["conversation_id"]),
         )
+        async def before_dispatch() -> None:
+            await require_dispatch(request.sessionId, claims, binding=binding)
+
+        uncertain = clustered and tool.source_type != "internal"
         try:
             activity = ExecutionActivity() if tool.timeout_mode == "activity" else None
             if tool.source_type == "internal":
@@ -401,6 +447,13 @@ class EnterpriseToolService:
                     )
                     if self._turn_events is not None else None
                 )
+                if clustered and str(tool.capability_ref or "") == "data.run_script@v1":
+                    from app.execution_isolation.task_audit import reserve_task_workspace
+                    await reserve_task_workspace(
+                        message_id=message_id, tenant_id=claims.tenant_id, user_id=claims.user_id,
+                        conversation_id=str(binding["conversation_id"]), epoch=active_turn["epoch"],
+                    )
+                await before_dispatch()
                 execution = self._internal_capabilities.execute(
                     tool.capability_ref or tool.external_tool_id,
                     execution_arguments,
@@ -419,7 +472,16 @@ class EnterpriseToolService:
                     ),
                 )
             else:
+                dispatch = {}
+                if clustered:
+                    dispatch = {
+                        "before_dispatch": before_dispatch,
+                        "idempotency_key": hashlib.sha256(
+                            json.dumps([claims.tenant_id, claims.user_id, request.idempotencyKey]).encode()
+                        ).hexdigest(),
+                    }
                 execution = external_tool_service.execute_runtime(
+                    **dispatch,
                     main_id=claims.tenant_id,
                     external_tool_id=tool.external_tool_id,
                     provider_type=tool.source_type,
@@ -439,6 +501,7 @@ class EnterpriseToolService:
                 ),
                 activity=activity,
             )
+            await before_dispatch()
             execution_evidence = result.pop("_execution_evidence_bundle", None)
             if isinstance(execution_evidence, dict) and execution_evidence:
                 active_turn = dict(binding.get("active_turn") or {})
@@ -471,6 +534,7 @@ class EnterpriseToolService:
                 status="succeeded" if execution_succeeded else "failed",
                 result=bounded,
                 error="" if execution_succeeded else str(result.get("message") or "tool failed"),
+                **({"uncertain": True} if uncertain and not execution_succeeded else {}),
             )
         except ExecutionDeadlineExceeded as exc:
             continuation = (
@@ -483,6 +547,7 @@ class EnterpriseToolService:
                 status="timed_out",
                 result={"continuation": continuation} if continuation else {},
                 error=exc.reason,
+                **({"uncertain": True} if uncertain else {}),
             )
         except asyncio.CancelledError:
             cancel_event.set()
@@ -490,13 +555,17 @@ class EnterpriseToolService:
                 await asyncio.shield(
                     self._presentation_jobs.cancel_by_action(request.actionId, "user_cancelled")
                 )
-            await self._repository.finish_receipt(request.actionId, status="cancelled", error="tool execution cancelled")
+            await self._repository.finish_receipt(
+                request.actionId, status="cancelled", error="tool execution cancelled",
+                **({"uncertain": True} if uncertain else {}),
+            )
             raise
         except ToolControlPlaneTimeout:
             raise
         except Exception as exc:
             receipt = await self._repository.finish_receipt(
-                request.actionId, status="failed", error=self._safe_error(exc)
+                request.actionId, status="failed", error=self._safe_error(exc),
+                **({"uncertain": True} if uncertain else {}),
             )
         finally:
             self._active_executions.unregister(request.actionId)
@@ -556,6 +625,10 @@ class EnterpriseToolService:
             str(binding.get("profile_version")) != profile_version,
         )):
             raise ToolPolicyDenied("Kernel Session scope mismatch")
+        try:
+            await require_dispatch(session_id, claims, binding=binding)
+        except DispatchDenied as exc:
+            raise ToolPolicyDenied(str(exc)) from exc
         return tool, binding
 
     @staticmethod

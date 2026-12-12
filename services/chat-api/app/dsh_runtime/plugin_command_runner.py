@@ -60,6 +60,7 @@ class PluginCommandRunner:
             tenant_id=str(binding["tenant_id"]), user_id=str(binding["user_id"]),
             conversation_id=str(binding["conversation_id"]), message_id=message_id,
         )
+        clustered = getattr(self._bindings, "clustered", False) is True
         status = "failed"
         answer = ""
         history: list[dict[str, Any]] = []
@@ -80,6 +81,8 @@ class PluginCommandRunner:
             await self._publish(message_id, _event(message_id, "run.started", {"kernel": "dsh"}), live_stream)
             if self._turn_events:
                 await self._turn_events.flush(message_id)
+            if clustered and not await self._bindings.owns_turn(binding, dispatch=True):
+                raise asyncio.CancelledError
             execution = await self._gateway.execute_plugin_command(session_id, selected_command_id, text)
             native_done = True
             result = execution.get("result") or {}
@@ -88,6 +91,8 @@ class PluginCommandRunner:
             status = "completed" if result.get("kind") == "success" else "failed"
             answer = str(result.get("text") or "")
             for event in await self._gateway.events_once(session_id, before):
+                if clustered and not await self._bindings.owns_turn(binding):
+                    raise asyncio.CancelledError
                 projected = self._events.project(event, message_id=message_id)
                 if projected and projected.get("type") in {"run.started", "run.completed", "run.failed", "run.cancelled"}:
                     projected = None
@@ -102,7 +107,9 @@ class PluginCommandRunner:
         except BaseException as exc:
             status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
             answer = str(exc) if not answer else answer
-            defer_to_recovery = native_done
+            # The lease reconciler owns uncertain dispatch outcomes. Do not
+            # claim cancellation or failure after an ambiguous Host response.
+            defer_to_recovery = native_done or clustered
             if status == "failed":
                 logger.exception("plugin command execution failed", extra={"message_id": message_id})
             if not writer_closed:

@@ -40,6 +40,9 @@ class ApprovalDecisionRequest(BaseModel):
 
 class EnterpriseActionReceipt(BaseModel):
     execution_owner: str = Field(default="", exclude=True)
+    request_digest: str = Field(default="", exclude=True)
+    operation_digest: str = Field(default="", exclude=True)
+    review_required: bool = Field(default=False, exclude=True)
     schema_version: Literal["askai.enterprise-action-receipt.v1"] = "askai.enterprise-action-receipt.v1"
     action_id: str
     idempotency_key: str

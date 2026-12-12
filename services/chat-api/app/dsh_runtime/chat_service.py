@@ -18,6 +18,8 @@ from uuid import uuid4
 from pymongo.errors import DuplicateKeyError
 
 from app.core.db import get_db
+from app.dsh_runtime import node_identity as node
+from app.dsh_runtime.request_ledger import Reservation, reserve_once
 from app.dsh_runtime.bindings import BindingReplacementConflict, KernelBindingRepository
 from app.dsh_runtime.contracts import CancelSessionRequest
 from app.dsh_runtime.conversation import ConversationRepository
@@ -55,6 +57,8 @@ class PreparedTurn:
     message_id: str
     binding_id: str
     user_message_id: str = ""
+    epoch: int | None = None
+    replay: bool = False
 
 
 class ConversationBusyError(RuntimeError):
@@ -147,6 +151,7 @@ class DshChatService:
             task_for_message=self._tasks.get,
         )
 
+    @reserve_once
     async def prepare_turn(
         self,
         *,
@@ -169,6 +174,7 @@ class DshChatService:
         selected_skill_id: str | None = None,
         selected_command_id: str | None = None,
         mcp_login: McpTurnLogin | None = None,
+        _reservation: Reservation | None = None,
     ) -> PreparedTurn:
         if self._topic_admission is None:
             raise RuntimeError("topic admission is not configured")
@@ -269,6 +275,15 @@ class DshChatService:
                     )
                     if binding is None:
                         raise
+            if node.MULTI_NODE and binding.get("execution_location", "server") == "server":
+                if binding.get("reconciliation_required") or binding.get("deleting"):
+                    raise ConversationBusyError("conversation_reconciliation_required")
+                if binding.get("transfer_to") == node.NODE_ID:
+                    binding = await self._profile_sync.take_over(
+                        binding, tenant_id=tenant_id, user_id=user_id
+                    )
+                if binding.get("home_node") != node.NODE_ID or binding.get("transfer_to"):
+                    raise ConversationBusyError("conversation_owner_changed")
             if str(binding.get("execution_location") or "server") != "server":
                 raise ValueError("this Code task must continue on its bound desktop Runtime")
             if is_owner and model_instance_id is None:
@@ -285,7 +300,7 @@ class DshChatService:
             if active_status and active_status not in {"completed", "failed", "cancelled"}:
                 binding = await self._terminal_recovery.recover(binding)
                 active_status = str((binding.get("active_turn") or {}).get("status") or "")
-            elif active_status in {"completed", "failed", "cancelled"}:
+            elif not node.MULTI_NODE and active_status in {"completed", "failed", "cancelled"}:
                 terminal_message_id = str((binding.get("active_turn") or {}).get("message_id") or "")
                 if terminal_message_id:
                     await self._finalizer.finalize(
@@ -362,10 +377,15 @@ class DshChatService:
                 # they are immutable execution snapshots, not tenant defaults.
                 activate=False,
             )
+            if _reservation:
+                # Creation may succeed even when the DB response is lost.
+                # Keep the preallocated locator until the operator verifies it.
+                _reservation.protected = True
             conversation = await self._conversations.create(
                 tenant_id=tenant_id,
                 user_id=user_id,
                 title=text[:120],
+                **({"conversation_id": _reservation.conversation_id} if _reservation else {}),
             )
             conversation_id = str(conversation["_id"])
             try:
@@ -398,6 +418,12 @@ class DshChatService:
             await authorizer.authorize_read(
                 conversation_id, tenant_id=tenant_id, user_id=user_id
             )
+        runtime_text = text
+        if node.MULTI_NODE and binding.get("restore_checkpoint_id"):
+            from app.dsh_runtime.profile.checkpoint import restore_turn_inputs
+            runtime_text, turn_context = await restore_turn_inputs(binding, text, turn_context, user_id=user_id)
+        if _reservation:
+            await _reservation.protect(str(binding["binding_id"]), message_id)
         claimed = await self._bindings.claim_turn_authorized(
             str(binding["binding_id"]),
             message_id=message_id,
@@ -407,6 +433,8 @@ class DshChatService:
             turn_metadata=turn_metadata,
         )
         if claimed is None:
+            if _reservation:
+                await _reservation.forget_unclaimed()
             raise ConversationBusyError("another DSH turn is already running for this Conversation")
         if authorizer is not None and conversation_id is not None:
             try:
@@ -439,6 +467,7 @@ class DshChatService:
                 message_id=existing_message_id,
                 binding_id=str(binding["binding_id"]),
                 user_message_id=user_message_id or recovered_user_message_id,
+                epoch=claimed.get("active_turn", {}).get("epoch"), replay=node.MULTI_NODE,
             )
         try:
             await self._conversations.append_message(
@@ -451,7 +480,7 @@ class DshChatService:
                 images=images,
                 documents=documents,
                 knowledge_references=admitted_references,
-                client_supplied_id=user_message_id is not None,
+                client_supplied_id=user_message_id is not None and not node.MULTI_NODE,
             )
             await self._conversations.append_message(
                 conversation_id=conversation_id,
@@ -468,6 +497,11 @@ class DshChatService:
                 message_id=message_id,
                 run_id=request_id,
             )
+            if _reservation:
+                if not await self._bindings.owns_turn(claimed):
+                    from app.dsh_runtime.errors import DshRuntimeError
+                    raise DshRuntimeError("admission_lease_lost")
+                await _reservation.record("accepted", epoch=claimed["active_turn"]["epoch"])
         except Exception:
             await self._bindings.finish_turn(
                 str(binding["binding_id"]), message_id=message_id, status="failed"
@@ -494,7 +528,7 @@ class DshChatService:
                 binding=claimed,
                 message_id=message_id,
                 request_id=request_id,
-                text=text,
+                text=runtime_text,
                 temporal_context=temporal_context,
                 turn_context=turn_context,
                 image_owner_user_id=user_id,
@@ -503,6 +537,11 @@ class DshChatService:
             ),
             name=f"dsh-turn:{message_id}",
         )
+        if node.MULTI_NODE:
+            renewal = asyncio.create_task(
+                node.renew_while_running(self._bindings, claimed, task), name=f"movo-lease:{message_id}"
+            )
+            task.add_done_callback(lambda _: renewal.cancel())
         self._tasks[message_id] = task
         task.add_done_callback(lambda finished: self._turn_finished(message_id, finished))
         return PreparedTurn(
@@ -510,6 +549,7 @@ class DshChatService:
             message_id=message_id,
             binding_id=str(binding["binding_id"]),
             user_message_id=effective_user_message_id,
+            epoch=(claimed.get("active_turn") or {}).get("epoch"),
         )
 
     async def wait_turn(self, message_id: str) -> str:
@@ -551,6 +591,11 @@ class DshChatService:
             return None
 
     async def stream(self, turn: PreparedTurn, *, tenant_id: str, user_id: str) -> AsyncIterator[str]:
+        if getattr(turn, "replay", False):
+            # Replays cannot drain the original HTTP request's single-reader queue.
+            async for line in self._replay_stream(turn, tenant_id=tenant_id, user_id=user_id):
+                yield line
+            return
         live_stream = self._live_streams.get(turn.message_id)
         if live_stream is None:
             raise LookupError("live_turn_stream_not_found")
@@ -608,6 +653,36 @@ class DshChatService:
             if self._live_streams.get(turn.message_id) is live_stream:
                 self._live_streams.pop(turn.message_id, None)
 
+    async def _replay_stream(self, turn: PreparedTurn, *, tenant_id: str, user_id: str) -> AsyncIterator[str]:
+        authorizer = SessionReadAuthorizer(get_db())
+        cursor = 0
+        while True:
+            access = await self._stream_lease(
+                authorizer, turn.conversation_id, tenant_id=tenant_id, user_id=user_id
+            )
+            if access is None:
+                yield _access_revoked_ndjson_line(turn.conversation_id)
+                return
+            page = await self.snapshot(
+                turn.message_id, tenant_id=tenant_id, user_id=user_id, after_cursor=cursor
+            )
+            if page["session_id"] != turn.conversation_id:
+                return
+            for row in page["events"]:
+                if not await self._stream_lease(
+                    authorizer, turn.conversation_id, tenant_id=tenant_id, user_id=user_id
+                ):
+                    yield _access_revoked_ndjson_line(turn.conversation_id)
+                    return
+                yield json.dumps({**row, "session_id": turn.conversation_id,
+                                  "task_id": turn.conversation_id}, ensure_ascii=False) + "\n"
+            cursor = page["next_cursor"]
+            if not page["live"]:
+                return
+            if not page["has_more"]:
+                yield "\n"
+                await asyncio.sleep(1)
+
     async def snapshot(
         self,
         message_id: str,
@@ -622,36 +697,34 @@ class DshChatService:
         if message is None:
             raise LookupError("message_not_found")
         binding = await self._bindings.by_message(message_id, tenant_id=tenant_id)
-        if binding and str((binding.get("active_turn") or {}).get("status")) == "running":
-            try:
-                binding = await self._coordinator.restore(binding)
-                await self._terminal_recovery.ingest_once(
-                    binding=binding, message_id=message_id
-                )
-            except Exception:
-                pass
-        rows = await self._events.list_for_message(
-            message_id,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            after_cursor=after_cursor,
+        # Read the terminal marker before paging. A concurrent commit either
+        # appears on this page or the next poll. Never mutate a binding from GET.
+        active = (binding or {}).get("active_turn") or {}
+        terminal = await self._events.latest_for_message(
+            message_id, tenant_id=tenant_id, terminal_only=True
         )
-        all_rows = await self._events.all_for_message(message_id, tenant_id=tenant_id, user_id=user_id)
-        terminal = next(
-            (row for row in reversed(all_rows) if row.get("type") in {"run.completed", "run.failed", "run.cancelled"}),
-            None,
-        )
-        binding_status = str(((binding or {}).get("active_turn") or {}).get("status") or "")
-        if terminal is None and binding_status in {"completed", "failed", "cancelled"}:
+        if terminal is None and active.get("status") in {"completed", "failed", "cancelled"}:
             from app.dsh_runtime.conversation.terminal_projection import terminal_event
 
-            await self._conversations.ensure_assistant_terminal(
-                message_id=message_id, tenant_id=tenant_id, status=binding_status,
-            )
-            synthesized = terminal_event(message_id, binding_status, all_rows)
-            terminal = synthesized
-            if int(synthesized["stream_seq"]) > after_cursor:
-                rows.append(synthesized)
+            latest = await self._events.latest_for_message(message_id, tenant_id=tenant_id)
+            terminal = terminal_event(message_id, active["status"], [latest] if latest else [])
+        page = await self._events.list_for_message(
+            message_id, tenant_id=tenant_id, user_id=user_id, after_cursor=after_cursor, limit=201,
+        )
+        rows, has_more = page[:200], len(page) > 200
+        if not has_more:
+            persisted = next((r for r in reversed(rows) if r.get("type") in {
+                "run.completed", "run.failed", "run.cancelled",
+            }), None)
+            if persisted:
+                terminal = persisted
+            elif terminal and int(terminal.get("stream_seq") or 0) > after_cursor:
+                if len(rows) < 200:
+                    rows.append(terminal)
+                else:
+                    has_more = True
+        if has_more:
+            terminal = None
         next_cursor = max(
             [after_cursor, *[int(row.get("stream_seq_end") or row.get("stream_seq") or 0) for row in rows]]
         )
@@ -665,7 +738,20 @@ class DshChatService:
             "next_cursor": next_cursor,
             "next_index": next_cursor,
             "live": terminal is None,
+            "has_more": has_more,
+            "epoch": active.get("epoch"),
+            "stopping": terminal is None and bool(active.get("cancel_requested_at")),
         }
+
+    async def poll_cancellations(self, tools: Any) -> None:
+        await self._cancellation.poll_cancellations(tools)
+
+    async def request_cancel(
+        self, conversation_id: str, *, tenant_id: str, user_id: str, message_id: str, epoch: int,
+    ) -> str:
+        return await self._cancellation.request_cancel(
+            conversation_id, tenant_id=tenant_id, user_id=user_id, message_id=message_id, epoch=epoch,
+        )
 
     async def cancel(self, conversation_id: str, *, tenant_id: str, user_id: str) -> bool:
         return await self._cancellation.cancel(
@@ -680,6 +766,11 @@ class DshChatService:
         # predecessors are already disposed by profile/synchronizer.py.
         bindings = await self._bindings.list_for_conversation(conversation_id, tenant_id=tenant_id)
         for binding in bindings:
+            if (node.MULTI_NODE and binding.get("execution_location", "server") == "server"
+                    and binding.get("home_node") != node.NODE_ID):
+                if binding.get("current"):
+                    raise ConversationBusyError("conversation_owner_changed")
+                continue
             try:
                 binding = await self._coordinator.restore(binding)
                 if str((binding.get("active_turn") or {}).get("status")) == "running":
