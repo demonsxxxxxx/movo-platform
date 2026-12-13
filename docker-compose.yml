@@ -13,7 +13,7 @@ services:
     environment:
       MOVO_PORT: ${MOVO_PORT:-${ASKAI_PORT:-3000}}
     volumes:
-      - deployment-secrets:/run/askai-secrets
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets
     command:
       - /bin/sh
       - -ec
@@ -133,7 +133,7 @@ services:
       MOVO_OFFLINE_PACKAGE_ROOT: /offline-packages
       npm_config_userconfig: /offline-packages/.npmrc
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - dsh-runtime-data:/data/dsh-runtime
       - offline-packages:/offline-packages
     depends_on:
@@ -161,8 +161,8 @@ services:
     restart: unless-stopped
     environment:
       OPENAI_API_KEY: ""
-      MONGODB_URI: mongodb://mongo:27017
-      MONGODB_DB: gragentic
+      MONGODB_URI: ${MOVO_MONGODB_URI:-mongodb://mongo:27017}
+      MONGODB_DB: ${MOVO_MONGODB_DB:-gragentic}
       ALLOWED_ORIGINS: http://localhost:${MOVO_PORT:-${ASKAI_PORT:-3000}}
       STORAGE_BACKEND: local
       LOCAL_STORAGE_PATH: /app/storage
@@ -196,7 +196,7 @@ services:
       MOVO_PLUGIN_UI_PUBLIC_ORIGIN: ${MOVO_PLUGIN_UI_PUBLIC_ORIGIN:-}
       MOVO_PERSONAL_SPACE_MAX_BYTES: ${MOVO_PERSONAL_SPACE_MAX_BYTES:-2147483648}
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - askai-storage:/app/storage
       - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
       - dsh-runtime-data:/data/dsh-runtime
@@ -251,7 +251,7 @@ services:
       MOVO_SANDBOX_RUNTIME_IMAGE: ${MOVO_IMAGE_PREFIX:-ghcr.io/himovo/movo}-dsh-runtime-host:${MOVO_VERSION:-latest}
       MOVO_SANDBOX_WORKSPACE_ROOT: /workspaces
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - ./.movo-runtime:/deployment:ro
       - sandbox-workspaces:/workspaces:ro
@@ -302,7 +302,7 @@ services:
       MOVO_SKILL_DEPENDENCY_BUILD_TIMEOUT: ${MOVO_SKILL_DEPENDENCY_BUILD_TIMEOUT:-1800}
       MOVO_SKILL_DEPENDENCY_RETRIES: ${MOVO_SKILL_DEPENDENCY_RETRIES:-1}
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - sandbox-workspaces:/workspaces
       - offline-packages:/offline-packages
       - dsh-runtime-data:/runtime-data
@@ -333,12 +333,12 @@ services:
       MOVO_SANDBOX_MANAGER_URL: ${MOVO_SANDBOX_MANAGER_URL:-}
       MOVO_SANDBOX_PLUGIN_IDLE_SECONDS: ${MOVO_SANDBOX_PLUGIN_IDLE_SECONDS:-900}
       ASKAI_ADMIN_APP_ENV: production
-      ASKAI_ADMIN_MONGODB_URI: mongodb://mongo:27017
-      ASKAI_ADMIN_MONGODB_DB: gragentic
+      ASKAI_ADMIN_MONGODB_URI: ${MOVO_MONGODB_URI:-mongodb://mongo:27017}
+      ASKAI_ADMIN_MONGODB_DB: ${MOVO_MONGODB_DB:-gragentic}
       ASKAI_ADMIN_BOOTSTRAP_ADMIN_ENABLED: "false"
       ASKAI_ADMIN_BACKEND_BASE_URL: http://chat-api:8000
       ASKAI_ADMIN_PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-      ASKAI_ADMIN_REDIS_URL: redis://redis:6379/0
+      ASKAI_ADMIN_REDIS_URL: ${MOVO_REDIS_URL:-redis://redis:6379/0}
       ASKAI_ADMIN_WEAVIATE_ENDPOINT: ${MOVO_DOC_PROCESSING_WEAVIATE_ENDPOINT:-http://weaviate:8080}
       ASKAI_ADMIN_DOCUMENT_PROCESSING_BASE_URL: http://document-api:8200
       ASKAI_ADMIN_ADMIN_API_PUBLIC_BASE_URL: ${MOVO_ADMIN_CALLBACK_BASE_URL:-http://admin-api:8100}
@@ -348,7 +348,7 @@ services:
       ASKAI_ADMIN_ADMIN_STATIC_DIR: /data/admin-static
       ASKAI_ADMIN_CORS_ORIGINS: '["http://localhost:${MOVO_PORT:-${ASKAI_PORT:-3000}}"]'
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
       - admin-static:/data/admin-static
     depends_on:
@@ -391,7 +391,7 @@ services:
       MOVO_DOC_PROCESSING_AZURE_EMBEDDING_API_KEY: ${AZURE_EMBEDDING_API_KEY:-}
       MOVO_DOC_PROCESSING_DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
     depends_on:
       bootstrap:
@@ -418,7 +418,7 @@ services:
       <<: *document-environment
       MOVO_DOC_PROCESSING_WORKER_CONCURRENCY: ${MOVO_DOC_PROCESSING_WORKER_CONCURRENCY:-2}
     volumes:
-      - deployment-secrets:/run/askai-secrets:ro
+      - ${MOVO_DEPLOYMENT_SECRETS_MOUNT:-deployment-secrets}:/run/askai-secrets:ro
       - ${MOVO_KNOWLEDGE_MOUNT:-knowledge-storage}:/data/knowledge-documents
     depends_on:
       bootstrap:
