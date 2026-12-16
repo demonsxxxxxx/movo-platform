@@ -12,7 +12,7 @@
     >
       <div class="brand-block" :class="{ compact: collapsed }">
         <img class="brand-logo" :src="movoLogo" alt="MOVO" />
-        <span v-if="!collapsed" class="brand-name">MOVO</span>
+        <span v-if="!collapsed" class="brand-name">innovatex-harness</span>
       </div>
       <n-menu
         :collapsed="collapsed"
@@ -177,7 +177,7 @@ const currentRouteTitle = computed(() => {
   if (typeof metaTitle === 'string' && metaTitle) {
     return translateSourceText(metaTitle);
   }
-  return routeTitleMap.get(route.path) ? translateSourceText(routeTitleMap.get(route.path)!) : 'MOVO Admin';
+  return routeTitleMap.get(route.path) ? translateSourceText(routeTitleMap.get(route.path)!) : 'innovatex-harness Admin';
 });
 const isToolEditPage = computed(() => route.path === '/tools/new' || route.name === 'ToolEdit');
 const isSkillConfigPage = computed(() => route.name === 'SkillConfig');
@@ -326,9 +326,10 @@ html.dark .shell-sider {
 
 .brand-name {
   color: #14213d;
-  font-size: 20px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
 }
 
 html.dark .brand-name {

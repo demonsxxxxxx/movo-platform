@@ -1,4 +1,4 @@
-# Built-in tool availability
+# innovatex-harness · Built-in tool availability
 
 The runtime composition root injects one dependency policy into profile compilation
 and invocation. A profile excludes unavailable capabilities. Invocation rechecks

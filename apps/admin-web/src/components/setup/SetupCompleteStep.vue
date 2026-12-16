@@ -40,8 +40,8 @@ const items = computed(() => [
 
 function downloadConnectionFile() {
   const lines = [
-    'MOVO SELF-HOSTED CONNECTION',
-    '===========================',
+    'innovatex-harness SELF-HOSTED CONNECTION',
+    '========================================',
     `Organization: ${props.orgName}`,
     `Tenant ID: ${props.mainId}`,
     '',
@@ -58,7 +58,7 @@ function downloadConnectionFile() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'movo-connection.txt';
+  link.download = 'innovatex-harness-connection.txt';
   link.click();
   URL.revokeObjectURL(url);
 }

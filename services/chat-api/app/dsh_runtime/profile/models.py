@@ -87,6 +87,7 @@ class RuntimeProfileSnapshot(BaseModel):
     ) -> dict[str, object]:
         payload: dict[str, object] = {
             "profileVersion": self.profile_version,
+            "agentName": self.agent_name or "innovatex-harness",
             "subjectUserId": self.subject_user_id,
             "modelInstanceId": self.model_instance_id,
             "modelName": self.model_name,
@@ -97,8 +98,6 @@ class RuntimeProfileSnapshot(BaseModel):
             "gatewayUrl": gateway_url,
             "accessToken": access_token,
         }
-        if self.agent_name:
-            payload["agentName"] = self.agent_name
         if self.tools:
             native_replacements = [
                 tool.name for tool in self.tools if tool.name == "external_search"

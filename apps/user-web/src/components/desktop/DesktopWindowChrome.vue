@@ -78,7 +78,7 @@ const emit = defineEmits<{
     <div class="desktop-window-chrome__sidebar">
       <span class="desktop-window-chrome__brand">
         <img src="/movo-logo.png" :alt="windowsTitleBar && (navigationWidth || 260) <= 64 ? 'MOVO' : ''" />
-        <span>MOVO</span>
+        <span>innovatex-harness</span>
       </span>
       <button
         v-if="!windowsTitleBar && secondaryNavigationAvailable && !sidebarCollapsed"
@@ -97,9 +97,9 @@ const emit = defineEmits<{
     </div>
     <div class="desktop-window-chrome__content">
       <div class="desktop-window-chrome__context">
-        <span v-if="!windowsTitleBar && sidebarCollapsed" class="desktop-window-chrome__brand desktop-window-chrome__collapsed-brand" aria-label="MOVO">
+        <span v-if="!windowsTitleBar && sidebarCollapsed" class="desktop-window-chrome__brand desktop-window-chrome__collapsed-brand" aria-label="innovatex-harness">
           <img src="/movo-logo.png" alt="" />
-          <span>MOVO</span>
+          <span>innovatex-harness</span>
         </span>
         <button
           v-if="!windowsTitleBar && secondaryNavigationAvailable && sidebarCollapsed"
@@ -295,12 +295,17 @@ const emit = defineEmits<{
   color: #334155;
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  text-overflow: ellipsis;
+  letter-spacing: -0.02em;
   white-space: nowrap;
 }
 
+.desktop-window-chrome__brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .desktop-window-chrome__brand img {
+  flex: none;
   display: block;
   width: 25px;
   height: 21px;

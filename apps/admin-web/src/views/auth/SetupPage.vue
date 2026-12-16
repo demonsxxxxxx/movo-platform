@@ -6,7 +6,7 @@
           <img :src="movoLogo" alt="MOVO" />
         </div>
         <div>
-          <div class="eyebrow">MOVO INITIAL SETUP</div>
+          <div class="eyebrow">innovatex-harness · INITIAL SETUP</div>
           <h1>{{ setupCompleted ? t('legacy.system_ready') : t('legacy.set_up_enterprise_service') }}</h1>
           <p>{{ heroDescription }}</p>
         </div>

@@ -13,7 +13,7 @@ export const appShellMessages = {
   'app.scheduledTasks': { zh: '定时任务', en: 'Scheduled tasks' },
   'app.desktopChecking': { zh: '正在检查桌面登录状态…', en: 'Checking desktop sign-in…' },
   'app.desktopLoginUnavailable': { zh: '桌面登录状态尚未同步，请重新登录后重试。', en: 'Desktop login is not ready. Sign in again and retry.' },
-  'app.chooseFolder': { zh: '请选择文件夹，随后 MOVO 会将其注册到 DSH…', en: 'Choose a folder; MOVO will then register it with DSH…' },
+  'app.chooseFolder': { zh: '请选择文件夹，随后 innovatex-harness 会将其注册到 DSH…', en: 'Choose a folder; innovatex-harness will then register it with DSH…' },
   'app.style': { zh: '风格', en: 'Style' },
   'app.execution': { zh: '执行', en: 'Execution' },
   'app.renderer': { zh: '渲染', en: 'Renderer' },

@@ -1,4 +1,4 @@
-# Knowledge material references
+# innovatex-harness · Knowledge material references
 
 The chat composer accepts `@` followed by a document or directory name. Users can search personal knowledge (owned or actively shared) and organization knowledge, select multiple materials, browse directories, and remove selected references. Selection is independent of learning and parsing status. Authorized original files can be parsed on demand when the Agent reads them.
 
@@ -17,7 +17,7 @@ The Agent receives the references as input materials. It chooses whether to brow
 
 ## Modules
 
-MOVO owns the composer components, reference API, admission, browsing contract, and ordered document reader. AskAI owns enterprise audience filtering. DSH sources are unchanged.
+innovatex-harness owns the composer components, reference API, admission, browsing contract, and ordered document reader. AskAI owns enterprise audience filtering. DSH sources are unchanged.
 
 ## Validation and scope
 

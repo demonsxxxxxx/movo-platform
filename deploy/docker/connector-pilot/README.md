@@ -1,4 +1,4 @@
-# DSH MCP Connector changes for the MOVO pilot
+# DSH MCP Connector changes for the innovatex-harness pilot
 
 The 72 pilot uses Connector **1.0.6-movo.2**. Start with an approved 1.0.6
 archive unpacked into a `package/` directory. From its parent directory,
@@ -11,7 +11,7 @@ Gateway's live catalog from locally installed and enabled services.
 Set the package version to `1.0.6-movo.2` and the `mcp-connector` entry's
 `config.gatewayUrl` in `cordis.patch.yml` to the pilot MCP Gateway. Repack it
 without changing the package layout.
-Register the resulting archive in MOVO and set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST`
+Register the resulting archive in innovatex-harness and set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST`
 to the digest of that exact archive. See [the pilot guide](../ENTERPRISE_IDENTITY_PILOT.md)
 for the 72 Gateway address, upgrade checks, and rollback.
 

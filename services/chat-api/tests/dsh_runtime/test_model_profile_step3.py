@@ -99,6 +99,13 @@ class FakeClient(BaseLLMClient):
         raise NotImplementedError
 
 
+def test_default_host_name_does_not_modify_the_saved_profile() -> None:
+    snapshot = asyncio.run(ModelProfileCompiler(FakeCatalog()).compile(tenant_id="tenant-a"))
+    payload = snapshot.host_payload(gateway_url="http://gateway", access_token="token")
+    assert payload["agentName"] == "innovatex-harness"
+    assert snapshot.agent_name == ""
+
+
 def test_agent_name_changes_runtime_profile_and_host_identity() -> None:
     async def run() -> None:
         identity = {"name": "Atlas"}
