@@ -63,10 +63,10 @@ function formatTokenCount(value: number, locale: Locale) {
             </div>
             <div class="min-w-0 flex-1">
               <div class="truncate font-semibold text-gray-900">{{ displayName }}</div>
-              <div class="mt-0.5 text-xs text-gray-500">
-                {{ maskedPhone || accountTierLabel }}
-                <span v-if="maskedPhone" class="mx-1 text-gray-300">·</span>
-                <span v-if="maskedPhone">{{ accountTierLabel }}</span>
+              <div v-if="maskedPhone || accountTierLabel" class="mt-0.5 text-xs text-gray-500">
+                {{ maskedPhone }}
+                <span v-if="maskedPhone && accountTierLabel" class="mx-1 text-gray-300">·</span>
+                {{ accountTierLabel }}
               </div>
             </div>
             <button
