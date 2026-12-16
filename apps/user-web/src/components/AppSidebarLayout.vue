@@ -67,7 +67,7 @@ const emit = defineEmits<{
         </div>
         <div class="flex-1 min-w-0">
           <div class="text-xs font-semibold text-gray-900 truncate">{{ displayName }}</div>
-          <div class="text-[10px] text-gray-400 font-medium">{{ accountTierLabel }}</div>
+          <div v-if="accountTierLabel" class="text-[10px] text-gray-400 font-medium">{{ accountTierLabel }}</div>
         </div>
         <svg class="w-3 h-3 text-gray-400 shrink-0" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </div>

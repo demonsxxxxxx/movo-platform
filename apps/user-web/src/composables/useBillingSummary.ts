@@ -24,7 +24,7 @@ type BillingSummaryOptions = {
 export function useBillingSummary(options: BillingSummaryOptions) {
   const accountTierLabel = computed(() => {
     if (options.profile.value?.edition === 'community' || options.summary.value?.edition === 'community') {
-      return t('ui.community_edition')
+      return ''
     }
     if (options.enterpriseSpace.value) {
       return options.profile.value?.canAccessAdmin ? t('ui.enterprise_admin') : t('ui.enterprise_member')
