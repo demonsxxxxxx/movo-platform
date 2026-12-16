@@ -11,7 +11,7 @@
       style="backdrop-filter: blur(16px);"
     >
       <div class="brand-block" :class="{ compact: collapsed }">
-        <img class="brand-logo" :src="movoLogo" alt="MOVO" />
+        <img class="brand-logo" src="/innovatex-harness.png" alt="innovatex-harness" />
         <span v-if="!collapsed" class="brand-name">innovatex-harness</span>
       </div>
       <n-menu
@@ -144,7 +144,6 @@ import { useRoute, useRouter } from 'vue-router';
 import { appRoutes } from '@/router/routes';
 import { useMenuOptions } from '@/composables/useMenuOptions';
 import { useAuthStore } from '@/stores/auth';
-import movoLogo from '@/assets/images/movo-logo.png';
 import { resolveAdminAssetUrlWithVersion } from '@/composables/adminAsset';
 import { isLocale, useLocale, t, translateSourceText } from '@/composables/i18n';
 import { adminLanguageChangedMessages, adminLanguageNames } from '@/locales/adminRegionOptions';

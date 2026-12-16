@@ -542,7 +542,7 @@ const sidebarBindings = useAppSidebarBindings({
     aria-label="Loading innovatex-harness"
   >
     <div class="flex h-14 w-16 items-center justify-center rounded-2xl bg-white shadow-lg" aria-hidden="true">
-      <img src="/movo-logo.png" alt="" class="h-10 w-12 object-contain" />
+      <img src="/innovatex-harness.png" alt="" class="h-10 w-12 object-contain" />
     </div>
   </div>
   <DesktopServerSetup
