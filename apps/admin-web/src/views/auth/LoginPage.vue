@@ -2,7 +2,7 @@
   <div class="login-page">
     <div class="login-panel">
       <div class="login-copy">
-        <img class="login-logo" :src="movoLogo" alt="MOVO" />
+        <img class="login-logo" src="/innovatex-harness.png" alt="innovatex-harness" />
         <h1>{{ t('legacy.movo_agent_console') }}</h1>
         <p>
           {{ t('legacy.manage_organizations_models_and_process_configurations_to_ensure_stable') }}
@@ -86,7 +86,6 @@ import { login, selectTenantLogin, type TenantCandidate } from '@/api/auth';
 import { loadEnterpriseLogin, loginWithEnterpriseAd, shouldAutomaticallySignInWithAd } from '@/api/enterpriseLogin';
 import { useAuthStore } from '@/stores/auth';
 import { t } from '@/composables/i18n';
-import movoLogo from '@/assets/images/movo-logo.png';
 
 const router = useRouter();
 const message = useMessage();
@@ -212,8 +211,10 @@ async function resetTenantSelection() {
 
 .login-copy h1 {
   margin: 16px 0 14px;
-  font-size: 42px;
-  line-height: 1.08;
+  font-size: clamp(24px, 2.7vw, 34px);
+  line-height: 1.2;
+  word-break: keep-all;
+  text-wrap: balance;
 }
 
 .login-copy p {
@@ -294,11 +295,7 @@ async function resetTenantSelection() {
 
 @media (max-width: 980px) {
   .login-panel {
-    grid-template-columns: 1fr;
-  }
-
-  .login-copy h1 {
-    font-size: 34px;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

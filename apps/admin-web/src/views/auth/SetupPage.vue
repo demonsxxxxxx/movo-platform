@@ -3,7 +3,7 @@
     <div class="setup-panel">
       <header class="setup-copy">
         <div class="brand-mark">
-          <img :src="movoLogo" alt="MOVO" />
+          <img src="/innovatex-harness.png" alt="innovatex-harness" />
         </div>
         <div>
           <div class="eyebrow">innovatex-harness · INITIAL SETUP</div>
@@ -89,7 +89,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import axios from 'axios';
-import movoLogo from '@/assets/images/movo-logo.png';
 import {
   fetchSetupModelProviders,
   fetchSetupSearchProviders,
@@ -179,7 +178,7 @@ const searchForm = reactive<SetupSearchForm>({
   endpoint: 'https://api.deepseek.com/v1/tools/search',
   baseUrl: '',
   model: '',
-  query: 'MOVO enterprise AI',
+  query: 'innovatex-harness enterprise AI',
 });
 
 function updateSearchForm(value: SetupSearchForm) {
