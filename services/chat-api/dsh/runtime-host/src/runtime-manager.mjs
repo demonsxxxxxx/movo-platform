@@ -24,7 +24,7 @@ export class RuntimeManager {
     return this.#creation.run(body.isolationKey, () => this.#create(body, options))
   }
 
-  async #create({ isolationKey, profileVersion, modelProfile, mcpLogin, mcpTurn }, options = {}) {
+  async #create({ tenantId, isolationKey, profileVersion, modelProfile, mcpLogin, mcpTurn }, options = {}) {
     if (this.#isolationOwners.has(isolationKey)) {
       throw new Error(`isolation key already has a runtime: ${isolationKey}`)
     }
@@ -40,6 +40,8 @@ export class RuntimeManager {
         : createMcpTurnAuth(mcpTurn, { isolationKey, profile }),
       invokeDeferredTool: options.invokeDeferredTool,
     })
+    // Login isolation keys are opaque, unlike ordinary tenant/profile keys.
+    if (mcpLogin !== undefined) runtime.loginTenantId = tenantId
     try {
       await runtime.start()
     } catch (error) {
@@ -85,7 +87,8 @@ export class RuntimeManager {
     this.#runtimes.delete(runtimeId)
     this.#isolationOwners.delete(runtime.isolationKey)
     await runtime.dispose()
-    if (purge) await rm(runtime.storageRoot, { recursive: true, force: true })
+    // Login-scoped history is a copy. Never purge the ordinary profile or shared plugin home.
+    if (purge || runtime.loginTenantId) await rm(runtime.storageRoot, { recursive: true, force: true })
   }
 
   async disposeAll() {

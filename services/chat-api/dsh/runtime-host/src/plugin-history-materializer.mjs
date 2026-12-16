@@ -26,20 +26,27 @@ async function sessionJournalState(directory) {
 export class PluginHistoryMaterializer {
   constructor(storageRoot) { this.storageRoot = resolve(storageRoot) }
 
-  async hydrate({ tenantId, targetProfileVersion, sessions }, { beforeReplace } = {}) {
-    if (!TENANT.test(tenantId) || !PROFILE.test(targetProfileVersion) ||
+  async hydrate({ tenantId, subjectUserId, targetProfileVersion, sessions }, { runtime, beforeReplace } = {}) {
+    if (typeof tenantId !== 'string' || !TENANT.test(tenantId) || !PROFILE.test(targetProfileVersion) ||
         !Array.isArray(sessions) || sessions.length > 100 ||
         sessions.some(item => !PROFILE.test(item?.profileVersion) || !SESSION.test(item?.sessionId))) {
       throw new TypeError('invalid plugin history request')
     }
-    const destinationRoot = profileRoot(this.storageRoot, tenantId, targetProfileVersion)
+    const loginTarget = runtime?.isolationKey.startsWith('mcp-login:') && runtime.loginTenantId === tenantId &&
+      subjectUserId && runtime.modelProfile?.subjectUserId === subjectUserId
+    if (runtime && (runtime.profileVersion !== targetProfileVersion ||
+        (!loginTarget && runtime.isolationKey !== `tenant:${tenantId}:profile:${targetProfileVersion}`))) {
+      throw new TypeError('plugin history target does not match runtime')
+    }
+    const destinationRoot = loginTarget ? join(runtime.storageRoot, '_no-cwd')
+      : profileRoot(this.storageRoot, tenantId, targetProfileVersion)
     await mkdir(destinationRoot, { recursive: true })
     let copied = 0
     let refreshed = 0
     let unavailable = 0
     const availableSessionIds = []
     for (const { profileVersion, sessionId } of sessions) {
-      if (profileVersion === targetProfileVersion) {
+      if (!loginTarget && profileVersion === targetProfileVersion) {
         const current = await lstat(join(destinationRoot, sessionId)).catch(error => {
           if (error.code === 'ENOENT') return undefined
           throw error

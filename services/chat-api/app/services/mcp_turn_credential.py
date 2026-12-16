@@ -1,4 +1,4 @@
-"""Authorize the approved Connector against the current ordinary chat turn."""
+"""Authorize organization plugins against the current ordinary chat turn."""
 
 import time
 from dataclasses import dataclass, field
@@ -9,13 +9,16 @@ from fastapi import HTTPException
 
 from app.core.db import get_db
 from app.dsh_runtime.bindings import KernelBindingRepository
+from app.dsh_runtime.plugin_management.invocation import plugin_for_tool
+from app.dsh_runtime.profile.plugin_placement import RESERVED_TOOL_NAMES
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.dsh_runtime.session_access import SessionReadAuthorizer, SessionReadDeniedError
 from app.services.end_user_session import resolve_session_by_id
 from app.services.mcp_login_credential import (
     REDEEM_PATH,
     _key,
-    approved_connector,
+    authorized_plugin,
+    plugin_binding,
     mcp_login_enabled,
     open_company_jwt,
     session_expiry,
@@ -23,12 +26,8 @@ from app.services.mcp_login_credential import (
 
 
 AUDIENCE = "movo-dsh-mcp-turn"
-TURN_TOOLS = frozenset({
-    "mcp_connector_gateway_guidance", "mcp_connector_server_list", "mcp_connector_tool_search",
-    "mcp_connector_tool_detail", "mcp_connector_invoke_tool",
-})
 _SCOPE = ("sid", "identity", "tenant", "sub", "binding", "conversation", "request", "message",
-          "session", "parent", "profile", "runtime", "plugin", "version", "digest")
+          "session", "parent", "profile", "runtime", "package")
 
 
 @dataclass(frozen=True)
@@ -51,6 +50,11 @@ class McpTurnLogin:
         return cls(session["token_id"], session["enterprise_binding_id"], session["main_id"], session["user_id"], expiry)
 
 
+def _session_tool(plugin: dict, name: str) -> bool:
+    return (name in plugin.get("session_tools", ()) and name not in RESERVED_TOOL_NAMES
+            and not (plugin.get("tool_requirements") or {}).get(name))
+
+
 def issue_turn_handoff(settings: Any, login: McpTurnLogin, binding: dict, profile: Any,
                        request_id: str, message_id: str) -> dict | None:
     turn = binding.get("active_turn") or {}
@@ -62,37 +66,35 @@ def issue_turn_handoff(settings: Any, login: McpTurnLogin, binding: dict, profil
             or login.tenant_id != binding["tenant_id"] or profile.profile_version != binding.get("profile_version")
             or profile.runtime_placement != "legacy" or not binding.get("current") or login.expires_at <= time.time()):
         return None
-    # The chat subprocess can ask its parent to dispatch a Connector tool.
-    # Do not expose that channel to a Runtime executing other bundles.
-    if len(profile.plugins) != 1 or profile.deferred_plugins:
+    # Any code in the chat subprocess can send IPC messages to its parent.
+    if profile.deferred_plugins or not all(authorized_plugin(settings, p) for p in profile.plugins):
         return None
-    plugin = profile.plugins[0]
-    if (not approved_connector(settings, plugin) or plugin.get("source_scope") != "organization"
-            or not plugin.get("archive_id") or not plugin.get("archive_digest")):
+    blocked = {tool.name for tool in profile.tools}
+    targets = []
+    for plugin in profile.plugins:
+        tools = sorted(name for name in plugin.get("tool_names", ())
+                       if name not in blocked and _session_tool(plugin, name)
+                       and plugin_for_tool(profile.plugins, name) is plugin)
+        if not tools:
+            continue
+        runtime = f"mcp-turn:{request_id}:{len(targets)}"
+        package = plugin_binding(plugin)
+        claims = {
+            "aud": AUDIENCE, "exp": login.expires_at, "sid": login.session_id, "identity": login.identity_id,
+            "tenant": binding["tenant_id"], "sub": speaker, "binding": binding["binding_id"],
+            "conversation": binding["conversation_id"], "request": request_id, "message": message_id,
+            "session": binding["kernel_session_id"], "parent": binding["runtime_id"], "profile": profile.profile_version,
+            "runtime": runtime, "package": package, "tools": tools,
+        }
+        targets.append({
+            "url": settings.BACKEND_INTERNAL_BASE_URL.rstrip("/") + REDEEM_PATH,
+            "grant": jwt.encode(claims, _key(settings, b"turn-grant"), algorithm="HS256"),
+            "pluginBinding": package, "isolationKey": runtime, "expiresAt": login.expires_at, "tools": tools,
+        })
+    if not targets:
         return None
-    tools = sorted(
-        name for name in TURN_TOOLS.intersection(plugin.get("tool_names", ()))
-        if not (plugin.get("tool_requirements") or {}).get(name)
-        and not any(name == tool.name for tool in profile.tools)
-    )
-    if not tools:
-        return None
-    runtime = "mcp-turn:" + request_id
-    claims = {
-        "aud": AUDIENCE, "exp": login.expires_at, "sid": login.session_id, "identity": login.identity_id,
-        "tenant": binding["tenant_id"], "sub": speaker, "binding": binding["binding_id"],
-        "conversation": binding["conversation_id"], "request": request_id, "message": message_id,
-        "session": binding["kernel_session_id"], "parent": binding["runtime_id"], "profile": profile.profile_version,
-        "runtime": runtime, "plugin": plugin["installation_id"], "version": plugin["version"],
-        "digest": plugin["archive_digest"], "tools": tools,
-    }
-    return {
-        "url": settings.BACKEND_INTERNAL_BASE_URL.rstrip("/") + REDEEM_PATH,
-        "grant": jwt.encode(claims, _key(settings, b"turn-grant"), algorithm="HS256"),
-        "pluginId": claims["plugin"], "pluginVersion": claims["version"], "pluginDigest": claims["digest"],
-        "parentRuntimeId": claims["parent"], "parentSessionId": claims["session"],
-        "isolationKey": runtime, "expiresAt": login.expires_at, "tools": tools,
-    }
+    return {"parentRuntimeId": binding["runtime_id"], "parentSessionId": binding["kernel_session_id"],
+            "targets": targets}
 
 
 async def _require_active_turn(db: Any, claims: dict) -> None:
@@ -116,12 +118,11 @@ async def _require_active_turn(db: Any, claims: dict) -> None:
         raise HTTPException(403, "mcp_turn_inactive")
 
 
-async def _require_connector(settings: Any, claims: dict, tool: str) -> None:
+async def _require_plugin(settings: Any, claims: dict, tool: str) -> None:
     plugins = await MongoPluginCatalog().list_enabled(claims["tenant"], claims["sub"])
-    if not any(approved_connector(settings, p) and p.get("source_scope") == "organization"
-               and p.get("archive_id") and p.get("archive_digest") == claims["digest"]
-               and p["installation_id"] == claims["plugin"] and p["version"] == claims["version"]
-               and tool in p.get("tool_names", ()) for p in plugins):
+    plugin = plugin_for_tool(plugins, tool)
+    if (not plugin or not authorized_plugin(settings, plugin) or plugin_binding(plugin) != claims["package"]
+            or not _session_tool(plugin, tool)):
         raise HTTPException(403, "mcp_login_plugin_denied")
 
 
@@ -130,7 +131,7 @@ async def redeem_turn_credential(settings: Any, grant: str, runtime: str, tool: 
         claims = jwt.decode(grant, _key(settings, b"turn-grant"), algorithms=["HS256"], audience=AUDIENCE,
                             options={"require": ["aud", "exp", "tools", *_SCOPE]})
         if (not all(isinstance(claims[k], str) and claims[k] for k in _SCOPE)
-                or claims["runtime"] != runtime or tool not in TURN_TOOLS
+                or claims["runtime"] != runtime or not tool
                 or not isinstance(claims["tools"], list) or tool not in claims["tools"]):
             raise ValueError
     except (jwt.PyJWTError, ValueError, TypeError, RecursionError, OverflowError):
@@ -138,7 +139,7 @@ async def redeem_turn_credential(settings: Any, grant: str, runtime: str, tool: 
 
     db = get_db()
     await _require_active_turn(db, claims)
-    await _require_connector(settings, claims, tool)
+    await _require_plugin(settings, claims, tool)
     resolved = await resolve_session_by_id(claims["sid"])
     session = resolved["session"]
     if (resolved["main_id"] != claims["tenant"] or session.get("user_id") != claims["sub"]
@@ -146,7 +147,7 @@ async def redeem_turn_credential(settings: Any, grant: str, runtime: str, tool: 
         raise HTTPException(401, "mcp_login_required")
     encrypted = session.get("mcp_company_credential")
     token = open_company_jwt(settings, claims["sid"], encrypted)
-    await _require_connector(settings, claims, tool)
+    await _require_plugin(settings, claims, tool)
     await _require_active_turn(db, claims)
     if not await db.end_user_sessions.find_one({
         "token_id": claims["sid"], "status": "active", "mcp_company_credential": encrypted,

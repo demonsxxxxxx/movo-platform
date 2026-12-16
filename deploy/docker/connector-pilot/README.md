@@ -11,8 +11,8 @@ Gateway's live catalog from locally installed and enabled services.
 Set the package version to `1.0.6-movo.2` and the `mcp-connector` entry's
 `config.gatewayUrl` in `cordis.patch.yml` to the pilot MCP Gateway. Repack it
 without changing the package layout.
-Register the resulting archive in innovatex-harness and set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST`
-to the digest of that exact archive. See [the pilot guide](../ENTERPRISE_IDENTITY_PILOT.md)
+Upload and enable the archive as an organization plugin in innovatex-harness.
+Enterprise sign-in follows the site AD setting automatically. See [the pilot guide](../ENTERPRISE_IDENTITY_PILOT.md)
 for the 72 Gateway address, upgrade checks, and rollback.
 
 `dsh-mcp-connector-1.0.4-movo.patch` preserves the earlier Connector-side

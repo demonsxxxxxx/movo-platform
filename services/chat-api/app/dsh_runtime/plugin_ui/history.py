@@ -22,16 +22,16 @@ async def hydrate_owned_history(*, http, host_url: str, headers: dict[str, str],
     ):
         ids.append(str(conversation["_id"]))
         if len(ids) == _BATCH_SIZE:
-            await _hydrate_batch(db, http, host_url, headers, tenant_id,
+            await _hydrate_batch(db, http, host_url, headers, tenant_id, user_id,
                                  target_profile_version, runtime_id, ids)
             ids.clear()
     if ids:
-        await _hydrate_batch(db, http, host_url, headers, tenant_id,
+        await _hydrate_batch(db, http, host_url, headers, tenant_id, user_id,
                              target_profile_version, runtime_id, ids)
 
 
 async def _hydrate_batch(db, http, host_url: str, headers: dict[str, str],
-                         tenant_id: str, target_profile_version: str,
+                         tenant_id: str, user_id: str, target_profile_version: str,
                          runtime_id: str, conversation_ids: list[str]) -> None:
     sessions = []
     async for binding in db.agent_kernel_bindings.find({
@@ -48,9 +48,9 @@ async def _hydrate_batch(db, http, host_url: str, headers: dict[str, str],
         return
     response = await http.post(
         f"{host_url}/v1/runtimes/{quote(runtime_id, safe='')}/plugin-history/hydrate", headers=headers,
-                               json={"tenantId": tenant_id,
-                                     "targetProfileVersion": target_profile_version,
-                                     "sessions": sessions})
+        json={"tenantId": tenant_id, "subjectUserId": user_id,
+              "targetProfileVersion": target_profile_version, "sessions": sessions},
+    )
     response.raise_for_status()
     result = response.json()
     if result.get("unavailable"):

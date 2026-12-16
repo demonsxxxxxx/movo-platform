@@ -54,7 +54,6 @@ import { migrateLegacyHostStorage } from './plugin-user-home.mjs'
 import { NativeCompactionCommand } from './native-compaction-command.mjs'
 import { readContextUsage } from './official-host/context-usage.mjs'
 import { ConnectorTurnRelay } from './connector-turn-relay.mjs'
-import { matchesTurnConnector } from './enterprise-mcp-turn.mjs'
 import { SharedOperation } from './shared-operation.mjs'
 
 export class KernelRuntime {
@@ -133,7 +132,7 @@ export class KernelRuntime {
     })
     this.#ctx = ctx
     if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && process.connected && !this.#enterpriseAuth &&
-        this.modelProfile?.plugins?.length === 1 && this.modelProfile.plugins[0].name === 'dsh-mcp-connector') {
+        this.modelProfile?.plugins?.length && this.modelProfile.plugins.every(p => p.source_scope === 'organization')) {
       this.#connectorRelay = new ConnectorTurnRelay()
       this.#connectorHook = ctx.on('tools/execute', async (exec, next) => {
         const turn = this.#connectorTurns.get(exec.agent?.id)
@@ -393,14 +392,12 @@ export class KernelRuntime {
     })
     let connectorTurn
     if (mcpTurnRoute !== undefined) {
-      const plugin = this.modelProfile?.plugins?.find(item => matchesTurnConnector(item, mcpTurnRoute))
-      if (!this.#connectorRelay || !plugin || mode === 'steer' ||
+      if (!this.#connectorRelay || !Array.isArray(mcpTurnRoute) || mode === 'steer' ||
           agent.session.header.agentPreset !== ASKAI_ENTERPRISE_PRESET_ID || agent.session.header.cwd ||
           this.#connectorTurns.has(sessionId)) {
         throw new Error('Connector turn is unavailable for this Session')
       }
-      const definitions = new Map(mcpTurnRoute.tools
-        .filter(name => plugin.tool_names?.includes(name) && !plugin.tool_requirements?.[name]?.length)
+      const definitions = new Map(mcpTurnRoute
         .map(name => [name, this.#ctx.tools.executable(name)]).filter(([, definition]) => definition))
       connectorTurn = { requestId, definitions, stop: new AbortController() }
       this.#connectorTurns.set(sessionId, connectorTurn)

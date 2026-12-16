@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createMcpTurnAuth } from '../src/enterprise-mcp-turn.mjs'
+import { createMcpTurnAuth, turnTargets } from '../src/enterprise-mcp-turn.mjs'
 
 const list = 'mcp_connector_server_list'
 const invoke = 'mcp_connector_invoke_tool'
-const isolationKey = 'mcp-turn:turn-8571b9e2-1b5f-4d94-9e9d-82c088fc044f'
+const isolationKey = 'mcp-turn:turn-8571b9e2-1b5f-4d94-9e9d-82c088fc044f:0'
 const plugin = { name: 'dsh-mcp-connector', source_scope: 'organization', installation_id: 'approved',
-  archive_id: 'a'.repeat(32), archive_digest: 'a'.repeat(64), version: '1.0.6', tool_names: [list, invoke] }
+  archive_id: 'a'.repeat(32), archive_digest: 'a'.repeat(64), version: '1.0.6', tool_names: [list, invoke], session_tools: [list, invoke] }
 const profile = { plugins: [plugin], subjectUserId: 'speaker' }
-const handoff = { isolationKey, pluginId: 'approved', pluginVersion: plugin.version, pluginDigest: plugin.archive_digest,
+const handoff = { isolationKey, pluginBinding: JSON.stringify(['approved', plugin.name, plugin.version, plugin.archive_id, plugin.archive_digest]),
   expiresAt: Math.floor(Date.now() / 1000) + 60, grant: 'synthetic', tools: [list, invoke],
   url: 'http://chat-api:8000/internal/dsh/mcp-login-credential' }
 
@@ -42,4 +42,18 @@ test('identity handoff cannot be installed in a mixed or unapproved Runtime', ()
     [{ ...plugin, source_scope: 'personal' }]]) {
     assert.throws(() => createMcpTurnAuth(handoff, { isolationKey, profile: { ...profile, plugins } }))
   }
+})
+
+test('each organization plugin has a distinct turn child; private and ambiguous routes are rejected', () => {
+  const other = { name: 'directory', source_scope: 'organization', version: '1.0.0', spec: 'directory@1.0.0',
+    installation_id: 'other', tool_names: ['people'], session_tools: ['people'] }
+  const second = { ...handoff, isolationKey: isolationKey.slice(0, -1) + '1', tools: ['people'],
+    pluginBinding: JSON.stringify(['other', other.name, other.version, other.spec, '']) }
+  const routes = extra => turnTargets([handoff, second], isolationKey.split(':')[1], { ...profile, plugins: [plugin, other, ...extra] })
+  const targets = routes([])
+  assert.equal(targets.get(list), targets.get(invoke))
+  assert.equal(targets.get('people').plugin, other)
+  assert.notEqual(targets.get('people'), targets.get(list))
+  assert.throws(() => routes([{ source_scope: 'personal' }]))
+  assert.throws(() => routes([{ source_scope: 'organization', tool_names: ['people'] }]))
 })

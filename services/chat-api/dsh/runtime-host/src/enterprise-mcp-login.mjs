@@ -1,18 +1,23 @@
 export const ENTERPRISE_MCP_CREDENTIAL = 'MOVO_ENTERPRISE_MCP_JWT'
 
-// Install this service only in the isolated Connector Runtime created for one login.
+export function matchesOrganizationPlugin(plugin, handoff) {
+  if (plugin?.source_scope !== 'organization' || !plugin.installation_id || !plugin.name || !plugin.version) return false
+  const source = plugin.archive_id ? [plugin.archive_id, plugin.archive_digest] : [plugin.spec ?? '', plugin.registry ?? '']
+  const binding = JSON.stringify([plugin.installation_id, plugin.name, plugin.version, ...source])
+  return binding === handoff?.pluginBinding
+}
+
+// Install only in a dedicated single-plugin Runtime for one login.
 export function createEnterpriseMcpAuth(handoff, { isolationKey, profile }, fetchImpl = fetch) {
   if (handoff === undefined) return undefined
   const plugin = profile?.plugins?.[0]
   const url = typeof handoff?.url === 'string' ? URL.parse(handoff.url) : null
   if (!isolationKey?.match(/^mcp-login:[0-9a-f]{64}$/) || !profile?.subjectUserId ||
-      profile.plugins?.length !== 1 || plugin?.name !== 'dsh-mcp-connector' ||
-      plugin.installation_id !== handoff?.pluginId || plugin.version !== handoff?.pluginVersion ||
-      (plugin.archive_digest ?? '') !== (handoff?.pluginDigest ?? '') ||
+      profile.plugins?.length !== 1 || profile.deferredPlugins?.length || !matchesOrganizationPlugin(plugin, handoff) ||
       typeof handoff?.grant !== 'string' || !handoff.grant ||
       !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
       url.search || url.hash || url.pathname !== '/internal/dsh/mcp-login-credential') {
-    throw new Error('Invalid Connector login handoff')
+    throw new Error('Invalid plugin login handoff')
   }
   const grant = handoff.grant
   return Object.freeze({

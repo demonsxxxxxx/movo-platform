@@ -117,59 +117,60 @@ AD bindings, roles, or sessions. It does not merge existing departments by name.
 Desktop login, company password fallback, unattended directory synchronization,
 department ACL mapping and production rollout are outside this pilot.
 
-## Enable enterprise Connector sign-in inside MOVO
+## Use AD sign-in in organization plugins
 
-On 72, enter through `http://10.56.1.72:18372/`, sign in with Windows AD, and
-open **My Plugins → dsh-mcp-connector → Open plugin UI**. Its browser surface
-uses MOVO's separate plugin origin on port `18373`. Do not expose the Runtime
-Host or the internal credential endpoint. If already signed in when the
-feature is enabled, sign out and sign in again to establish a new session.
+Deploy chat-api and dsh-runtime-host from the same revision. With
+`MOVO_ENTERPRISE_IDENTITY_ENABLED=true` in subprocess mode, review the code of
+**every enabled organization plugin** before rollout. Enabling a plugin lets
+its server-side code request the employee's company JWT via
+`await ctx.enterpriseAuth.accessToken()`. Use it only in memory for requests to
+approved services. Never log it, send it to the browser or save it in plugin
+settings. Keep the Runtime Host and credential endpoint private.
 
-Deploy the chat API and DSH Runtime Host from the same revision. Install
-[Connector 1.0.6-movo.2](connector-pilot/README.md) through MOVO's organization
-plugin management. Set `gatewayUrl` in `cordis.patch.yml` to the site's approved
-MCP Gateway. Connector 1.0.6 discovers services with `server_list`;
-1.0.4 expects business tools directly in `tools/list` and shows an empty
-catalog when the gateway only advertises its discovery and invocation tools.
+Upload and enable the package in organization plugin management. Employees
+with access can open it after signing in with AD. Sign out and back in once
+when upgrading from a session without a stored credential. There is no
+per-plugin environment variable or additional trust prompt. Uploaded archives
+are bound to the installation, version, archive ID and digest automatically.
+For remote packages the binding uses the configured source and registry;
+use an uploaded archive when byte-for-byte verification is required.
 
-Set `MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST` to the SHA-256 of the exact approved
-archive; an empty value disables the handoff. An identical name or version
-does not establish trust. Keep the organization installation ID and access
-policy when replacing the package. Validate the candidate in the current Host,
-update the approved digest and plugin registration together, and keep the
-previous archive and configuration for rollback.
+Chat API stores the JWT encrypted in the short-lived login session. Each
+plugin UI uses a separate runtime for that login. Each credential request
+rechecks the session, AD binding and current plugin access. Personal plugins,
+including same-name overrides, never receive the provider. Disabling a plugin,
+replacing its package or revoking access blocks further redemption. Logout
+stops the login runtimes; it cannot revoke copies of an already issued company
+JWT at the issuer.
 
-MOVO verifies the JWT with the existing company configuration and saves it
-encrypted in its short-lived login session. The selected Connector gets an
-isolated Runtime tied to that session. Connector 1.0.6 resolves the credential
-through `enterpriseAuth.accessToken()` and uses it in memory for Gateway
-requests. It does not provision a DSH client entry with the resolved JWT for
-the enterprise Gateway. Logout revokes the session and stops its Connector
-Runtime. This does not revoke the AD issuer's JWT globally. There is no new
-identity service, different login, or Gateway protocol change.
+Ordinary web chat routes uniquely owned, session-exposed tools to a dedicated
+child per organization plugin for that turn. Only an active invocation can
+request the credential. A chat subprocess that also runs personal plugins
+cannot use this route because its IPC channel is shared. Container sandboxes
+and desktop hosts do not receive web login grants. On upstream upgrades,
+recheck the Runtime Host's identity provider, tool dispatch and history
+isolation together with the chat API. The DSH core is unchanged.
 
-Verify on the real entry with two ordinary accounts with different Gateway
-permissions. Confirm each gets its own tool catalog and an already-open plugin
-session stops working after MOVO sign-out. Use a permitted read-only tool for
-the invocation check. A successful directory lookup is not a tool invocation
-test. Connector enablement is local to its Host and does not synchronize from
-the desktop.
+### Check the Connector
 
-In ordinary web chat, the pilot requests a short-lived credential grant tied
-to the active turn. Only the approved organization Connector can redeem it
-during a permitted tool call. This path uses the isolated subprocess Runtime;
-container sandboxes do not receive the grant. Test discovery and a permitted
-read-only invocation from chat, then confirm cancellation and sign-out stop
-subsequent credential redemption. A separate desktop Host is not covered by
-this rollout.
+On the pilot, enter through `http://10.56.1.72:18372/`, sign in with Windows AD,
+and open **My Plugins → dsh-mcp-connector → Open plugin UI** on port `18373`.
+Connector 1.0.8 uses the same package on desktop and web. The
+[older pilot package](connector-pilot/README.md) targets 1.0.6. Both need
+the site's approved MCP Gateway. Connector 1.0.4 expects business tools in
+`tools/list` and can show an empty catalog on discovery-based gateways.
+
+Verify with two accounts with different Gateway permissions. Check their
+catalogs, invoke a permitted read-only tool in chat, then verify cancellation
+and sign-out stop further redemption. Connector enablement is local to its
+Host and does not synchronize from the desktop.
 
 The 72 rollout appends a release-specific source-bind Compose override after the
 existing five Compose files. [The checked-in template](compose.connector-mounted-pilot.yml)
-preserves those mounts and listeners without storing the host paths or archive
-digest. For that stack, use the approved LAN IP, absolute source and archive
-paths, and the existing port settings (`MOVO_PORT=18372`,
+preserves the source mounts and listeners. For that stack, use the approved
+LAN IP, absolute source path, and the existing port settings (`MOVO_PORT=18372`,
 `MOVO_PLUGIN_UI_PORT=18373`). New image builds do not need the source-bind
-override. To roll back the mounted pilot, disable the organization Connector
+override. To roll back the mounted pilot, disable affected organization plugins
 from MOVO Admin and recreate `dsh-runtime-host`, `chat-api` and `gateway`
 using the original five files. Preserve the current data and secrets volumes.
 

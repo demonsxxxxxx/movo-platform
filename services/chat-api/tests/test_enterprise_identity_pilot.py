@@ -178,7 +178,7 @@ def test_connector_handoff_has_login_instance_scope_and_denies_revoked_credentia
             monkeypatch.setattr(module, "get_db", lambda: directory_db)
     monkeypatch.setattr(enterprise_login, "load_tenant_candidates", AsyncMock(return_value=[]))
     monkeypatch.setattr(auth, "_profile_with_policy", AsyncMock(return_value={}))
-    connector = {"name": mcp_credential.CONNECTOR_NAME, "installation_id": "connector-id", "version": "1.0.4",
+    connector = {"source_scope": "organization", "name": mcp_credential.CONNECTOR_NAME, "installation_id": "connector-id", "version": "1.0.4",
                  "client_modules": [{"id": "connector"}]}
     catalog = AsyncMock(return_value=[connector])
     monkeypatch.setattr(MongoPluginCatalog, "list_enabled", catalog)
@@ -260,15 +260,33 @@ def test_connector_handoff_has_login_instance_scope_and_denies_revoked_credentia
     assert redeem(bob_runtime, bob_grant["grant"]).status_code == 404
 
 
-def test_only_the_approved_organization_archive_can_receive_ad_credentials():
-    digest = "f" * 64
-    cfg = company_config(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST=digest)
-    plugin = {"name": mcp_credential.CONNECTOR_NAME, "source_scope": "organization", "archive_digest": digest}
-    assert mcp_credential.approved_connector(cfg, plugin)
-    assert not mcp_credential.approved_connector(cfg, {**plugin, "source_scope": "personal"})
-    assert not mcp_credential.approved_connector(cfg, {**plugin, "archive_digest": "a" * 64})
-    cfg.MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST = ""
-    assert not mcp_credential.approved_connector(cfg, plugin)
+@pytest.mark.asyncio
+async def test_enterprise_plugins_follow_the_effective_installation_without_configuration(monkeypatch):
+    cfg = company_config(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, END_USER_AUTH_SECRET="u" * 40)
+    plugin = {"name": "directory", "source_scope": "organization", "installation_id": "directory-id",
+              "version": "1.0.0", "archive_id": "archive", "archive_digest": "f" * 64}
+    session = {"token_id": "session", "auth_source": "enterprise-ad", "main_id": "tenant", "user_id": "employee",
+               "mcp_company_credential": mcp_credential.seal_company_jwt(cfg, "session", "synthetic"),
+               "expires_at": datetime.fromtimestamp(time.time() + 300, timezone.utc)}
+    monkeypatch.setattr(mcp_credential, "resolve_session_by_id", AsyncMock(return_value={"main_id": "tenant", "session": session}))
+    catalog = AsyncMock(return_value=[plugin])
+    monkeypatch.setattr(MongoPluginCatalog, "list_enabled", catalog)
+    runtime, handoff, _ = mcp_credential.issue_runtime_credential(cfg, session, plugin, "profile")
+    assert await mcp_credential.redeem_runtime_credential(cfg, handoff["grant"], runtime) == "synthetic"
+    catalog.assert_awaited_once_with("tenant", "employee")
+    for changes in ({"source_scope": "personal"}, {"archive_digest": "a" * 64}, {"archive_id": "replacement"},
+                    {"installation_id": "new"}, {"version": "1.0.1"}):
+        catalog.return_value = [{**plugin, **changes}]
+        with pytest.raises(HTTPException) as denied:
+            await mcp_credential.redeem_runtime_credential(cfg, handoff["grant"], runtime)
+        assert denied.value.status_code == 403
+    assert not mcp_credential.authorized_plugin(cfg, {**plugin, "source_scope": "personal"})
+    assert mcp_credential.authorized_plugin(cfg, {"source_scope": "organization", "spec": "directory@1.0.0"})
+    monkeypatch.setenv("MOVO_SANDBOX_MANAGER_URL", "http://sandbox-manager")
+    assert not mcp_credential.mcp_login_enabled(cfg)
+    monkeypatch.delenv("MOVO_SANDBOX_MANAGER_URL")
+    cfg.MOVO_ENTERPRISE_IDENTITY_ENABLED = False
+    assert not mcp_credential.authorized_plugin(cfg, plugin)
 
 
 @pytest.mark.asyncio
