@@ -33,7 +33,7 @@ cfg = fixtures.company_config(
     BACKEND_INTERNAL_BASE_URL="http://127.0.0.1:18827", END_USER_AUTH_SECRET=secrets.token_urlsafe(48),
     COMPANY_LOGIN_JWT_SECRET=secrets.token_urlsafe(48),
 )
-connector = {"name": fixtures.mcp_credential.CONNECTOR_NAME, "installation_id": "fixture-connector", "version": "1.0.4"}
+connector = {"source_scope": "organization", "name": fixtures.mcp_credential.CONNECTOR_NAME, "installation_id": "fixture-connector", "version": "1.0.4"}
 tools_by_user = {"demo-a": "inventory.lookup", "demo-b": "quality.lookup"}
 
 

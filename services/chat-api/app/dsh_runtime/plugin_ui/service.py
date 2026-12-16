@@ -16,7 +16,7 @@ from app.dsh_runtime.errors import DshRuntimeError
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.dsh_runtime.profile.service import RuntimeProfilePublisher
 from app.dsh_runtime.runtime_coordinator import RuntimeCoordinator
-from app.services.mcp_login_credential import approved_connector, fixture_poc_enabled, issue_runtime_credential
+from app.services.mcp_login_credential import CONNECTOR_NAME, authorized_plugin, fixture_poc_enabled, issue_runtime_credential
 from .backfill import backfill_browser_capabilities
 from .tickets import PluginUiTicket, PluginUiTickets
 from .surface import has_standalone_surface
@@ -89,8 +89,8 @@ class PluginUiService:
         isolation = None
         max_age = None
         settings = get_settings()
-        if conversation_id is None and approved_connector(settings, plugin):
-            if not login_session or (login_session.get("main_id"), login_session.get("user_id")) != (tenant_id, user_id):
+        if login_session and login_session.get("auth_source") == "enterprise-ad" and authorized_plugin(settings, plugin):
+            if (login_session.get("main_id"), login_session.get("user_id")) != (tenant_id, user_id):
                 raise HTTPException(401, "mcp_login_required")
             isolation, credential, max_age = issue_runtime_credential(settings, login_session, plugin, profile.profile_version)
             try:
@@ -112,9 +112,8 @@ class PluginUiService:
             runtime = await self._coordinator.ensure_runtime(
                 tenant_id=tenant_id, profile_version=profile.profile_version,
             )
-        # The standalone credential POC doesn't open or copy chat history. The
-        # normal history endpoint only accepts tenant/profile-scoped Runtimes.
-        if isolation is None:
+        # The standalone Connector never needed chat history.
+        if isolation is None or conversation_id is not None or plugin["name"] != CONNECTOR_NAME:
             try:
                 await hydrate_owned_history(
                     http=self._http, host_url=self._runtime_host_url,

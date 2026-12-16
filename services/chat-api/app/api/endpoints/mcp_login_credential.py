@@ -1,4 +1,4 @@
-"""Redeem a dedicated Connector Runtime grant, never a browser session token."""
+"""Redeem a dedicated organization plugin Runtime grant, never a browser session token."""
 
 from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel, Field
@@ -13,7 +13,7 @@ router = APIRouter(include_in_schema=False)
 
 
 class RedeemCredential(BaseModel):
-    runtime: str = Field(pattern=r"^(mcp-login:[0-9a-f]{64}|mcp-turn:turn-[0-9a-f-]{36})$")
+    runtime: str = Field(pattern=r"^(mcp-login:[0-9a-f]{64}|mcp-turn:turn-[0-9a-f-]{36}:[0-9]+)$")
     tool: str | None = Field(default=None, max_length=64)
 
 

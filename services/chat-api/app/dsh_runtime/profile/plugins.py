@@ -45,7 +45,7 @@ class MongoPluginCatalog:
             }:
                 continue
             name = str(row.get("name") or "")
-            if not name or not row.get("enabled", True) or name in denied_names or (
+            if not name or row.get("enabled") is not True or name in denied_names or (
                 not row.get("owner_user_id") and str(row["_id"]) not in allowed_ids
             ):
                 continue
@@ -66,6 +66,8 @@ class MongoPluginCatalog:
                 "source_scope": "personal" if row.get("owner_user_id") else "organization",
                 **({"deferred_tool_contracts": contracts} if contracts else {}),
                 "tool_names": list(row.get("tool_names") or []),
+                **({"session_tools": list(row["availability"]["session_tools"])}
+                   if not row.get("owner_user_id") and row["availability"].get("session_tools") else {}),
                 "skills": [
                     {"name": str(item.get("name") or ""),
                      "description": str(item.get("description") or ""),

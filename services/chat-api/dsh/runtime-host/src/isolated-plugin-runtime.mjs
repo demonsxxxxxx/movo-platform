@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { pluginUserHome } from './plugin-user-home.mjs'
 import { SharedOperation } from './shared-operation.mjs'
-import { matchesTurnConnector, validateMcpTurn } from './enterprise-mcp-turn.mjs'
+import { turnTargets } from './enterprise-mcp-turn.mjs'
 import { readJson, sendJson } from './http-utils.mjs'
 
 const HOST_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), 'host.mjs')
@@ -167,17 +167,16 @@ export class IsolatedPluginRuntimePool {
     if (mcpTurn.parentRuntimeId !== entry.runtime.runtimeId || mcpTurn.parentSessionId !== sessionId) {
       throw new Error('Connector turn does not match the chat Runtime and Session')
     }
-    const plugin = validateMcpTurn(mcpTurn, body.requestId, entry.profile)
+    const targets = turnTargets(mcpTurn.targets, body.requestId, entry.profile)
     if (entry.turns.has(sessionId)) throw new Error('A Connector turn is already active in this Session')
-    const turn = { handoff: mcpTurn, plugin, requestId: body.requestId, stop: new AbortController(), calls: new Map(), tail: Promise.resolve() }
+    const turn = { targets, requestId: body.requestId, stop: new AbortController(), calls: new Map(), tail: Promise.resolve() }
     entry.turns.set(sessionId, turn)
     turn.expiry = setTimeout(() => this.releaseTurn(entry, sessionId, turn.requestId),
-      Math.max(0, mcpTurn.expiresAt * 1000 - Date.now()))
+      Math.max(0, mcpTurn.targets[0].expiresAt * 1000 - Date.now()))
     turn.expiry.unref()
     try {
       sendJson(response, 202, await requestJson(entry.port, entry.token, 'POST', path, {
-        ...body, mcpTurnRoute: { pluginId: mcpTurn.pluginId, pluginVersion: mcpTurn.pluginVersion,
-          pluginDigest: mcpTurn.pluginDigest, tools: mcpTurn.tools },
+        ...body, mcpTurnRoute: [...targets.keys()],
       }))
     } catch (error) {
       this.releaseTurn(entry, sessionId, turn.requestId)
@@ -197,7 +196,9 @@ export class IsolatedPluginRuntimePool {
     clearTimeout(turn.expiry)
     turn.stop.abort()
     void turn.tail.finally(async () => {
-      if (turn.runtime) await this.dispose(turn.runtime.runtimeId, { purge: true }).catch(() => {})
+      for (const target of new Set(turn.targets.values())) {
+        if (target.runtime) await this.dispose(target.runtime.runtimeId, { purge: true }).catch(() => {})
+      }
     })
   }
 
@@ -215,7 +216,8 @@ export class IsolatedPluginRuntimePool {
     const reply = result => {
       if (entry.child.connected) entry.child.send({ type: 'movo-mcp-turn-result', id: message.id, ...result }, () => {})
     }
-    if (!turn || turn.requestId !== message.requestId || !turn.handoff.tools.includes(message.name) ||
+    const target = turn?.targets.get(message.name)
+    if (!target || turn.requestId !== message.requestId ||
         turn.calls.has(message.id) || turn.calls.size >= 16) {
       reply({ failed: true })
       return
@@ -225,20 +227,19 @@ export class IsolatedPluginRuntimePool {
     const signal = AbortSignal.any([cancel.signal, turn.stop.signal])
     turn.tail = turn.tail.then(async () => {
       signal.throwIfAborted()
-      if (!turn.runtime) {
+      if (!target.runtime) {
         const { runtimePlacement, deferredPlugins, skillProfile, toolProfile, ...profile } = entry.profile
-        if (!matchesTurnConnector(turn.plugin, turn.handoff)) throw new Error('Connector turn profile changed')
-        turn.runtime = await this.create({ tenantId: entry.tenantId, isolationKey: turn.handoff.isolationKey,
-          profileVersion: profile.profileVersion, modelProfile: { ...profile, plugins: [turn.plugin] },
-          mcpTurn: turn.handoff })
-        const child = this.get(turn.runtime.runtimeId)
-        turn.sessionId = randomUUID()
-        await this.createSession(child, { sessionId: turn.sessionId })
+        target.runtime = await this.create({ tenantId: entry.tenantId, isolationKey: target.handoff.isolationKey,
+          profileVersion: profile.profileVersion, modelProfile: { ...profile, plugins: [target.plugin] },
+          mcpTurn: target.handoff })
+        const child = this.get(target.runtime.runtimeId)
+        target.sessionId = randomUUID()
+        await this.createSession(child, { sessionId: target.sessionId })
       }
       signal.throwIfAborted()
-      const child = this.get(turn.runtime.runtimeId)
+      const child = this.get(target.runtime.runtimeId)
       const result = await requestJson(child.port, child.token, 'POST',
-        `/v1/runtimes/${child.runtime.runtimeId}/sessions/${turn.sessionId}/connector-tool`,
+        `/v1/runtimes/${child.runtime.runtimeId}/sessions/${target.sessionId}/connector-tool`,
         { name: message.name, args: message.args }, signal)
       signal.throwIfAborted()
       reply({ result: result.value })

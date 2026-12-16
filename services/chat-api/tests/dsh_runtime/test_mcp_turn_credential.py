@@ -41,11 +41,11 @@ class Database(dict):
 def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_authorized():
     digest = "a" * 64
     cfg = SimpleNamespace(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, MOVO_ENTERPRISE_MCP_POC_ENABLED=False,
-                          MOVO_ENTERPRISE_MCP_CONNECTOR_DIGEST=digest, END_USER_AUTH_SECRET="fixture-key" * 4,
+                          END_USER_AUTH_SECRET="fixture-key" * 4,
                           BACKEND_INTERNAL_BASE_URL="http://chat-api:8000")
     approved = {"name": "dsh-mcp-connector", "version": "1.0.6", "installation_id": "approved",
                 "source_scope": "organization", "archive_id": "a" * 32, "archive_digest": digest,
-                "tool_names": [LIST, INVOKE, "mcp_connector_configure"]}
+                "tool_names": [LIST, INVOKE, "mcp_connector_configure"], "session_tools": [LIST, INVOKE]}
     request, message, thread = f"turn-{uuid4()}", "message", ObjectId()
     active = {"request_id": request, "message_id": message, "status": "running",
               "turn_metadata": {"initiator_user_id": "speaker"}}
@@ -69,12 +69,21 @@ def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_autho
     assert service.issue_turn_handoff(cfg, replace(login, tenant_id="other"), binding, profile, request, message) is None
     mixed = SimpleNamespace(**{**vars(profile), "plugins": [approved, {"name": "other-plugin"}]})
     assert service.issue_turn_handoff(cfg, login, binding, mixed, request, message) is None
-    handoff = service.issue_turn_handoff(cfg, login, binding, profile, request, message)
+    other = {**approved, "name": "directory", "installation_id": "directory-id",
+             "tool_names": ["people", "bash", "local", "conflict"], "tool_requirements": {"local": ["workspace"]},
+             "session_tools": ["people", "bash", "local", "conflict"]}
+    mixed.plugins = [approved, {**other, "source_scope": "personal"}]
+    assert service.issue_turn_handoff(cfg, login, binding, mixed, request, message) is None
+    profile.plugins.append(other)
+    profile.tools.append(SimpleNamespace(name="conflict"))
+    handoff, second = service.issue_turn_handoff(cfg, login, binding, profile, request, message)["targets"]
+    assert second["tools"] == ["people"]
+    assert handoff["isolationKey"] != second["isolationKey"]
     assert "fixture-company-token" not in str(handoff)
     app = FastAPI()
     app.include_router(endpoint.router)
     membership = AsyncMock(return_value=True)
-    plugins = AsyncMock(return_value=[approved])
+    plugins = AsyncMock(return_value=[approved, other])
 
     async def original_login(sid):
         assert sid == "original-session"
@@ -95,8 +104,17 @@ def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_autho
             assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
             assert response.json() == {"access_token": "fixture-company-token"}
+        assert redeem("people", runtime=second["isolationKey"], grant=second["grant"]).status_code == 200
+        assert redeem("people").status_code == 401
+        plugins.return_value = [approved, {**other, "tool_names": [LIST]}]
+        assert redeem().status_code == 403
+        plugins.return_value = [{**approved, "session_tools": []}]
+        assert redeem().status_code == 403
+        plugins.return_value = [{**approved, "source_scope": "personal"}]
+        assert redeem().status_code == 403
+        plugins.return_value = [approved]
         assert redeem("mcp_connector_configure").status_code == 401
-        assert redeem(runtime=f"mcp-turn:turn-{uuid4()}").status_code == 401
+        assert redeem(runtime=f"mcp-turn:turn-{uuid4()}:0").status_code == 401
         assert redeem(grant="browser-token").status_code == 401
         plugins.return_value = [{**approved, "archive_digest": "b" * 64}]
         assert redeem().status_code == 403

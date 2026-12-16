@@ -4,11 +4,11 @@ import test from 'node:test'
 import { createEnterpriseMcpAuth } from '../src/enterprise-mcp-login.mjs'
 
 const isolationKey = `mcp-login:${'a'.repeat(64)}`
-const plugin = { name: 'dsh-mcp-connector', installation_id: 'connector', version: '1.0.4' }
+const plugin = { name: 'directory', source_scope: 'organization', installation_id: 'connector', version: '1.0.4' }
 const profile = { subjectUserId: 'employee-a', plugins: [plugin] }
 const handoff = {
   url: 'http://chat-api:8000/internal/dsh/mcp-login-credential',
-  grant: 'fixture-grant', pluginId: 'connector', pluginVersion: '1.0.4',
+  grant: 'fixture-grant', pluginBinding: JSON.stringify(['connector', 'directory', '1.0.4', '', '']),
 }
 
 test('the Host requests a fresh credential, without letting redirects or revocation reuse one', async () => {
@@ -27,14 +27,15 @@ test('the Host requests a fresh credential, without letting redirects or revocat
   assert.equal(calls, 2)
 })
 
-test('only a Connector-only user Runtime can receive an enterprise auth provider', () => {
+test('only a single organization plugin user Runtime can receive an enterprise auth provider', () => {
   assert.equal(createEnterpriseMcpAuth(undefined, {}), undefined)
   for (const wrong of [
+    { ...profile, plugins: [{ ...plugin, source_scope: 'personal' }] },
     { ...profile, plugins: [] }, { ...profile, plugins: [{ ...plugin, version: 'other' }] },
     { ...profile, plugins: [plugin, { name: 'other' }] }, { ...profile, subjectUserId: '' },
   ]) {
-    assert.throws(() => createEnterpriseMcpAuth(handoff, { isolationKey, profile: wrong }), /Invalid Connector login handoff/)
+    assert.throws(() => createEnterpriseMcpAuth(handoff, { isolationKey, profile: wrong }), /Invalid plugin login handoff/)
   }
   assert.throws(() => createEnterpriseMcpAuth({ ...handoff, url: 'http://chat-api:8000/account' },
-    { isolationKey, profile }), /Invalid Connector login handoff/)
+    { isolationKey, profile }), /Invalid plugin login handoff/)
 })

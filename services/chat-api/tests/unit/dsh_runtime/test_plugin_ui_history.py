@@ -71,6 +71,6 @@ def test_plugin_history_uses_owned_conversations_only(monkeypatch):
         "current": True, "execution_location": "server",
     }]
     assert http.requests == [("http://host/v1/runtimes/runtime-a/plugin-history/hydrate", {
-        "tenantId": "tenant-a", "targetProfileVersion": "rp-current",
+        "tenantId": "tenant-a", "subjectUserId": "user-a", "targetProfileVersion": "rp-current",
         "sessions": [{"profileVersion": "rp-old", "sessionId": "dsh-owned"}],
     })]

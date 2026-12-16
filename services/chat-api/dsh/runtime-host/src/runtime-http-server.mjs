@@ -218,10 +218,8 @@ export class RuntimeHttpServer {
     )) return sendJson(response, 404, { error: { code: 'not_found' } })
     if (request.method === 'POST' && parts[3] === 'plugin-history' && parts[4] === 'hydrate' && parts.length === 5) {
       const body = await readJson(request)
-      if (runtime.isolationKey !== `tenant:${body.tenantId}:profile:${body.targetProfileVersion}`) {
-        throw new TypeError('plugin history target does not match runtime')
-      }
       const result = await this.#pluginHistory.hydrate(body, {
+        runtime,
         beforeReplace: sessionId => runtime.disposeSession(sessionId),
       })
       let resumeFailures = 0
