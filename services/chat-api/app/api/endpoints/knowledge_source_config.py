@@ -18,6 +18,6 @@ async def current_knowledge_source(
     source = await get_knowledge_source(main_id)
     mode = str(source.get("mode") or "movo")
     language = (accept_language or "zh").split(",", 1)[0].split(";", 1)[0].strip().lower()
-    default_name = "MOVO Knowledge Base" if language.startswith("en") else "MOVO 知识库"
+    default_name = "innovatex-harness Knowledge Base" if language.startswith("en") else "innovatex-harness 知识库"
     display_name = default_name if mode == "movo" else str(source.get("displayName") or default_name)
     return {"mode": mode, "displayName": display_name}
