@@ -21,6 +21,7 @@ import { ManagedPluginBridge } from './managed-plugin-bridge.mjs'
 import { AskaiToolBridge } from './askai-tool-bridge-plugin.mjs'
 import { AskaiWebSearchProvider } from './askai-web-search-provider.mjs'
 import { hasConfiguredWebSearch } from './web-search-availability.mjs'
+import { DEFAULT_ASSISTANT_NAME } from './runtime-persona.mjs'
 import { RuntimeTemporalContext } from './runtime-temporal-context.mjs'
 import { RuntimeTurnContext } from './runtime-turn-context.mjs'
 import { OfficialDshHostComposition } from './official-host/composition.mjs'
@@ -153,7 +154,7 @@ export class KernelRuntime {
     this.#agentIdentityDispose = ctx.systemPrompt.section({
       name: 'deployment:agent-identity',
       order: 1,
-      text: `Your public assistant name is ${JSON.stringify(this.modelProfile?.agentName || 'MOVO')}. Use this name when asked who you are.`,
+      text: `Your public assistant name is ${JSON.stringify(this.modelProfile?.agentName || DEFAULT_ASSISTANT_NAME)}. Use this name when asked who you are.`,
     })
     const skillProviderRegistration = registerAskaiSkillProvider(
       ctx, this.modelProfile?.skillProfile, {
