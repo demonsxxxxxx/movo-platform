@@ -1,6 +1,5 @@
 """Opt-in Windows login with native MOVO session formats."""
 
-import time
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -65,10 +64,8 @@ async def enterprise_login(target: Literal["user", "admin"], request: Request, r
         raise HTTPException(503, "enterprise_login_unavailable") from None
 
     candidates = await load_tenant_candidates(db, [user]) if target == "user" else []
-    # The native employee session takes a relative TTL and uses subsecond time.
-    ttl = min(SESSION_TTL_SECONDS, identity.expires_at - int(time.time()) - 1)
-    if ttl <= 0:
-        raise HTTPException(403, "enterprise_identity_denied")
+    # The company token authenticates this sign-in; MOVO owns the resulting session lifetime.
+    ttl = SESSION_TTL_SECONDS
     if target == "user":
         return {"data": await _create_session(
             user, candidates, max_age=ttl, company_jwt=token if mcp_login_enabled(settings) else None,
