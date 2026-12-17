@@ -46,3 +46,17 @@ def test_context_usage_drops_a_measurement_from_a_rotated_binding():
     assert asyncio.run(reader.read("session", tenant_id="tenant", user_id="user")) == {
         "available": False, "reason": "binding_changed",
     }
+
+
+def test_context_usage_restores_the_session_as_a_probe_without_holding_its_write_handle():
+    binding = {"binding_id": "current", "kernel_session_id": "kernel-session"}
+    coordinator = SimpleNamespace(restore=AsyncMock(return_value=binding))
+    reader = ContextUsageReader(
+        bindings=SimpleNamespace(current=AsyncMock(side_effect=[binding, binding])),
+        coordinator=coordinator,
+        gateway=SimpleNamespace(context_usage=AsyncMock(return_value={"available": True, "usedTokens": 456})),
+    )
+    assert asyncio.run(reader.read("session", tenant_id="tenant", user_id="user")) == {
+        "available": True, "usedTokens": 456, "modelInstanceId": "",
+    }
+    coordinator.restore.assert_awaited_once_with(binding, probe=True)

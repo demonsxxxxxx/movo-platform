@@ -1,0 +1,17 @@
+services:
+  dsh-runtime-host:
+    environment:
+      MOVO_DSH_SESSION_IDLE_SECONDS: ${MOVO_DSH_SESSION_IDLE_SECONDS:-60}
+    volumes:
+      - type: bind
+        source: ${MOVO_SHARED_RUNTIME_ROOT:?set MOVO_SHARED_RUNTIME_ROOT to the shared DSH runtime directory}
+        target: /data/dsh-runtime
+        bind:
+          create_host_path: false
+  chat-api:
+    volumes:
+      - type: bind
+        source: ${MOVO_SHARED_RUNTIME_ROOT:?set MOVO_SHARED_RUNTIME_ROOT to the shared DSH runtime directory}
+        target: /data/dsh-runtime
+        bind:
+          create_host_path: false

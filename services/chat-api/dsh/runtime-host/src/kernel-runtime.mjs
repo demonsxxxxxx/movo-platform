@@ -56,6 +56,7 @@ import { NativeCompactionCommand } from './native-compaction-command.mjs'
 import { readContextUsage } from './official-host/context-usage.mjs'
 import { ConnectorTurnRelay } from './connector-turn-relay.mjs'
 import { SharedOperation } from './shared-operation.mjs'
+import { MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export class KernelRuntime {
   #ctx
@@ -540,6 +541,24 @@ export class KernelRuntime {
     return await this.describeSession(this.#requireAgent(sessionId))
   }
 
+  sessionIds() {
+    return [...this.#handles.keys()]
+  }
+
+  async releaseIdleSession(sessionId) {
+    if (this.isolationKey.startsWith(MCP_TURN_PREFIX)) return false
+    const handle = this.#handles.get(sessionId)
+    if (handle === undefined) return true
+    if (handle.agent.status !== 'idle') return false
+    if (this.#journal.hasSubscribers(sessionId)) return false
+    if (this.#compactionCommand.isActive(sessionId)) return false
+    if (this.#connectorTurns.has(sessionId)) return false
+    if (this.#desktopApprovals.list(sessionId).length > 0) return false
+    if (this.#userQuestions.list(sessionId).length > 0) return false
+    await this.disposeSession(sessionId)
+    return true
+  }
+
   async contextUsage(sessionId) {
     return readContextUsage(this.#ctx, this.#requireAgent(sessionId), this.#compactionCommand.isActive(sessionId))
   }
@@ -558,14 +577,14 @@ export class KernelRuntime {
     if (handle === undefined) return { disposed: false }
     this.#endConnectorTurn(sessionId)
     await this.#compactionCommand.cancel(sessionId)
-    this.#handles.delete(sessionId)
-    this.#temporalContext.remove(sessionId)
-    this.#turnContext.remove(sessionId)
-    this.#modelAdapter?.clearKnowledgeMode(sessionId)
     this.#desktopApprovals.clearSession(sessionId)
     this.#userQuestions.clearSession(sessionId)
     await handle.agent.whenIdle()
     await handle.dispose()
+    this.#handles.delete(sessionId)
+    this.#temporalContext.remove(sessionId)
+    this.#turnContext.remove(sessionId)
+    this.#modelAdapter?.clearKnowledgeMode(sessionId)
     this.#liveAssistantStream.remove(sessionId)
     this.#journal.remove(sessionId)
     return { disposed: true }

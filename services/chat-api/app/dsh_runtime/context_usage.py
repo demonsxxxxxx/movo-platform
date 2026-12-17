@@ -16,7 +16,7 @@ class ContextUsageReader:
         if not binding:
             return {"available": False, "reason": "no_runtime_session"}
         try:
-            await self._coordinator.restore(binding)
+            await self._coordinator.restore(binding, probe=True)
             usage = await self._gateway.context_usage(str(binding["kernel_session_id"]))
         except DshRuntimeError:
             return {"available": False, "reason": "runtime_unavailable"}

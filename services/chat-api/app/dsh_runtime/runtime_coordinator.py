@@ -207,7 +207,7 @@ class RuntimeCoordinator:
             return False
         return True
 
-    async def restore(self, binding: dict[str, Any]) -> dict[str, Any]:
+    async def restore(self, binding: dict[str, Any], *, probe: bool = False) -> dict[str, Any]:
         tenant_id = str(binding["tenant_id"])
         profile_version = str(binding["profile_version"])
         runtime = await self._runtime(tenant_id=tenant_id, profile_version=profile_version)
@@ -225,7 +225,10 @@ class RuntimeCoordinator:
             workspace_id=str(binding.get("dsh_workspace_id") or "") or None,
             cursor_floor=cursor_floor,
         )
-        await self._gateway.resume_session(session_id)
+        if probe:
+            await self._gateway.resume_session(session_id, probe=True)
+        else:
+            await self._gateway.resume_session(session_id)
         if str(binding.get("runtime_id")) != runtime.runtime_id:
             await self._bindings.update_runtime(str(binding["binding_id"]), runtime_id=runtime.runtime_id)
             binding = {**binding, "runtime_id": runtime.runtime_id}
