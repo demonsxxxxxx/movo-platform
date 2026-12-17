@@ -235,12 +235,13 @@ class DshAgentKernelGateway(AgentKernelContract):
         )
         return self._session_handle(session_id, response)
 
-    async def resume_session(self, session_id: str) -> SessionHandle:
+    async def resume_session(self, session_id: str, *, probe: bool = False) -> SessionHandle:
         binding = self._binding(session_id)
         response = await self._transport.request(
             "POST",
             f"/v1/runtimes/{binding.runtime_id}/sessions/{session_id}/resume",
             json={"cursorFloor": binding.cursor_floor},
+            **({"params": {"probe": "1"}} if probe else {}),
         )
         return self._session_handle(session_id, response)
 

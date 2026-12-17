@@ -28,6 +28,10 @@ export class EventJournal {
     return Math.max(events.at(-1)?.cursor ?? 0, this.#cursorFloors.get(sessionId) ?? 0)
   }
 
+  hasSubscribers(sessionId) {
+    return (this.#subscribers.get(sessionId)?.size ?? 0) > 0
+  }
+
   ensureCursorFloor(sessionId, floor) {
     if (!Number.isSafeInteger(floor) || floor < 0) throw new TypeError('cursor floor must be a nonnegative safe integer')
     this.#cursorFloors.set(sessionId, Math.max(this.#cursorFloors.get(sessionId) ?? 0, floor))

@@ -17,6 +17,7 @@ export function pluginChildEnvironment(token, home) {
   const names = [
     'PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT',
     'TEMP', 'TMP', 'TMPDIR', 'NODE_ENV', 'DSH_TELEMETRY_DISABLED',
+    'MOVO_DSH_SESSION_IDLE_SECONDS',
   ]
   const env = Object.fromEntries(names.filter(name => process.env[name] !== undefined)
     .map(name => [name, process.env[name]]))

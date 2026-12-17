@@ -99,4 +99,9 @@ export class RuntimeManager {
   inventory() {
     return [...this.#runtimes.values()].map(runtime => this.describe(runtime))
   }
+
+  sessionKeys() {
+    return [...this.#runtimes.values()].flatMap(runtime =>
+      runtime.sessionIds().map(sessionId => ({ runtimeId: runtime.runtimeId, sessionId })))
+  }
 }

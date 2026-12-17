@@ -129,6 +129,7 @@ services:
     environment:
       MOVO_SANDBOX_MANAGER_URL: ${MOVO_SANDBOX_MANAGER_URL:-}
       MOVO_SANDBOX_PLUGIN_IDLE_SECONDS: ${MOVO_SANDBOX_PLUGIN_IDLE_SECONDS:-900}
+      MOVO_DSH_SESSION_IDLE_SECONDS: ${MOVO_DSH_SESSION_IDLE_SECONDS:-0}
       npm_config_cache: /offline-packages/npm
       MOVO_OFFLINE_PACKAGE_ROOT: /offline-packages
       npm_config_userconfig: /offline-packages/.npmrc

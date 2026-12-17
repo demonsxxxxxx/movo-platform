@@ -13,6 +13,7 @@ import { PluginArchiveMaterializer } from './plugin-archive-materializer.mjs'
 import { PluginHistoryMaterializer } from './plugin-history-materializer.mjs'
 import { proxyPluginUiSocket, rejectUpgrade } from './plugin-ui-websocket.mjs'
 import { MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
+import { SessionIdleController } from './session-idle-controller.mjs'
 
 export class RuntimeHttpServer {
   #server
@@ -20,6 +21,9 @@ export class RuntimeHttpServer {
   #isolated
   #pluginArchives
   #pluginHistory
+  #sessionIdle
+  #sessionIdleMs
+  #idleSweepTimer
   #started = false
 
   constructor({ host = '127.0.0.1', port = 0, storageRoot, authToken = '' }) {
@@ -38,6 +42,30 @@ export class RuntimeHttpServer {
       : new IsolatedPluginRuntimePool(storageRoot)
     this.#pluginArchives = new PluginArchiveMaterializer(storageRoot)
     this.#pluginHistory = new PluginHistoryMaterializer(storageRoot)
+    const idleSeconds = process.env.MOVO_DSH_SESSION_IDLE_SECONDS === undefined ||
+      process.env.MOVO_DSH_SESSION_IDLE_SECONDS === ''
+      ? 0
+      : Number(process.env.MOVO_DSH_SESSION_IDLE_SECONDS)
+    this.#sessionIdleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0
+      ? Math.floor(idleSeconds * 1000)
+      : 0
+    this.#sessionIdle = new SessionIdleController({
+      idleMs: this.#sessionIdleMs,
+      retire: async (runtimeId, sessionId) => {
+        let runtime
+        try {
+          runtime = this.#manager.get(runtimeId)
+        } catch {
+          return true
+        }
+        try {
+          return await runtime.releaseIdleSession(sessionId)
+        } catch (error) {
+          process.stderr.write(`[askai-dsh-runtime] idle release failed: ${error instanceof Error ? error.message : String(error)}\n`)
+          throw error
+        }
+      },
+    })
     this.#server = createServer((request, response) => {
       if (request.url?.startsWith('/v1/sandbox-relay/')) {
         if (typeof this.#isolated.relay !== 'function') {
@@ -105,6 +133,15 @@ export class RuntimeHttpServer {
       })
     })
     this.#started = true
+    if (this.#sessionIdleMs > 0) {
+      const intervalMs = Math.max(1000, Math.min(30_000, Math.floor(this.#sessionIdleMs / 2) || 1000))
+      this.#idleSweepTimer = setInterval(() => {
+        void this.#sweepIdleSessions().catch(error => {
+          process.stderr.write(`[askai-dsh-runtime] idle sweep failed: ${error instanceof Error ? error.message : String(error)}\n`)
+        })
+      }, intervalMs)
+      this.#idleSweepTimer.unref?.()
+    }
     return this.address()
   }
 
@@ -117,6 +154,11 @@ export class RuntimeHttpServer {
   async stop() {
     if (!this.#started) return
     this.#started = false
+    if (this.#idleSweepTimer !== undefined) {
+      clearInterval(this.#idleSweepTimer)
+      this.#idleSweepTimer = undefined
+    }
+    await this.#sessionIdle.stop()
     const closed = new Promise(resolvePromise => this.#server.close(() => resolvePromise()))
     await this.#isolated.disposeAll()
     await this.#manager.disposeAll()
@@ -124,8 +166,46 @@ export class RuntimeHttpServer {
     await closed
   }
 
+  async #sweepIdleSessions() {
+    for (const { runtimeId, sessionId } of this.#manager.sessionKeys()) {
+      if (!this.#idleEligible(runtimeId)) continue
+      this.#sessionIdle.observe(runtimeId, sessionId)
+    }
+    await this.#sessionIdle.sweep()
+  }
+
+  #idleEligible(runtimeId) {
+    if (this.#isolated.get(runtimeId)) return false
+    try {
+      return !this.#manager.get(runtimeId).isolationKey.startsWith(MCP_TURN_PREFIX)
+    } catch {
+      return false
+    }
+  }
+
   async #dispatch(request, response) {
     const { parts, query } = routeParts(request)
+    const runtimeId = parts[0] === 'v1' && parts[1] === 'runtimes' ? parts[2] : undefined
+    const sessionId = runtimeId && parts[3] === 'sessions' && parts[4] !== undefined
+      ? decodeURIComponent(parts[4])
+      : undefined
+    if (this.#sessionIdleMs === 0 || sessionId === undefined || !this.#idleEligible(runtimeId)) {
+      return await this.#dispatchRoute(request, response, parts, query)
+    }
+    const probe = query.get('probe') === '1'
+    const isContext = request.method === 'GET' && parts[5] === 'context' && parts.length === 6
+    const lease = await this.#sessionIdle.enter(runtimeId, sessionId, { touch: !probe && !isContext })
+    try {
+      return await this.#dispatchRoute(request, response, parts, query)
+    } finally {
+      lease.release()
+      if (isContext) {
+        await this.#sessionIdle.retireNow(runtimeId, sessionId, { minIdleMs: this.#sessionIdleMs })
+      }
+    }
+  }
+
+  async #dispatchRoute(request, response, parts, query) {
     if (request.method === 'GET' && parts.join('/') === 'health') {
       return sendJson(response, 200, runtimeHealth([...this.#manager.inventory(), ...this.#isolated.inventory()]))
     }
