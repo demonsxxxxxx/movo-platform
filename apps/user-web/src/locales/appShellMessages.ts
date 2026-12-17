@@ -27,7 +27,7 @@ export const appShellMessages = {
   'app.codeAttachmentHint': { zh: 'Code 项目任务请先把附件放入所选 Workspace，再发送任务。', en: 'Attach project files inside the selected Workspace before sending a Code task.' },
   'app.pinned': { zh: '置顶', en: 'Pinned' },
   'app.unpin': { zh: '取消置顶', en: 'Unpin' },
-  'app.conversations': { zh: '普通对话', en: 'Conversations' },
+  'app.conversations': { zh: '云端对话', en: 'Cloud conversations' },
   'app.pin': { zh: '置顶', en: 'Pin' },
   'app.projects': { zh: '项目', en: 'Projects' },
   'app.createProject': { zh: '创建项目', en: 'Create project' },

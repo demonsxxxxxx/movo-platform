@@ -388,12 +388,6 @@ watch([authToken, getMainId, getUserId], async ([token, , userId], _, onCleanup)
   }
 }, { immediate: true })
 
-function openDesktopHistory() {
-  desktopHistoryExpanded.value = true
-  closeSessionSearch()
-  if (currentView.value !== 'desktop-history') navigateTo('desktop-history')
-}
-
 function openDesktopTurn(id: string) {
   if (currentView.value === 'desktop-history' && privateDesktopTurnId.value === id) return
   closeSessionSearch()
@@ -618,19 +612,6 @@ const sidebarBindings = useAppSidebarBindings({
       @avatar-error="handleAvatarError"
     />
     <AppSidebarContent :bindings="sidebarBindings">
-      <template #before-history>
-        <a
-          v-if="canOpenDesktopHistory"
-          :href="desktopHistoryPath"
-          :aria-current="currentView === 'desktop-history' ? 'page' : undefined"
-          class="mx-3 mb-2 flex min-h-10 items-center gap-2 rounded-xl px-3 py-2 text-sm hover:bg-gray-200/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
-          :class="currentView === 'desktop-history' ? 'border border-gray-200 bg-white font-semibold text-blue-700' : 'text-gray-700'"
-          @click.exact.left.prevent="openDesktopHistory"
-        >
-          <svg aria-hidden="true" class="h-[18px] w-[18px] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
-          {{ t('desktopHistory.title') }}
-        </a>
-      </template>
       <template #after-normal-history>
         <DesktopHistorySidebar
           v-if="canOpenDesktopHistory"

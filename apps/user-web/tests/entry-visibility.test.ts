@@ -10,6 +10,7 @@ const paths: string[] = []
   pushState: (_: unknown, __: string, path: string) => paths.push(path),
 } }
 assert.equal(entryVisible('skills'), true, 'Community defaults to visible')
+assert.equal(entryVisible('knowledge'), false, 'My Knowledge entry stays hidden')
 extension.entryVisibility.value = { ready: false, entries: {} }
 assert.equal(entryVisible('skills'), false, 'Hide entries until policy loads')
 assert.equal(viewEntryVisible('chat'), true)
@@ -20,6 +21,7 @@ let nav!: ReturnType<typeof useAppNavigation>
 scope.run(() => { nav = useAppNavigation(current, () => {}, text => notices.push(text)) })
 assert.equal(current.value, 'skills', 'Wait for policy before redirecting')
 extension.entryVisibility.value = { ready: true, entries: { skills: false, tools: true } }
+assert.equal(entryVisible('knowledge'), false, 'Product policy cannot re-enable My Knowledge')
 await nextTick()
 assert.equal(current.value, 'chat', 'Blocked initial deep link returns to chat')
 assert.equal(paths.at(-1), '/')

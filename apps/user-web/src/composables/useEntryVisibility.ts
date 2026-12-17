@@ -2,7 +2,10 @@ import productUiExtension from '@movo-product-extension'
 import type { UserEntry } from '../product/contracts'
 import type { AppView } from './useAppNavigation'
 
+const hiddenEntries: ReadonlySet<UserEntry> = new Set(['knowledge'])
+
 export function entryVisible(key: UserEntry): boolean {
+  if (hiddenEntries.has(key)) return false
   const state = productUiExtension.entryVisibility?.value
   return !state || (state.ready && state.entries[key] !== false)
 }
