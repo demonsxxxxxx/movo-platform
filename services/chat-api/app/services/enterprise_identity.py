@@ -20,7 +20,7 @@ from app.services.end_user_tenant_access import resolve_space_type
 
 SESSION_SOURCE = "enterprise-ad"
 ADMIN_GROUP = "movo_enterprise_admin"
-SESSION_TTL_SECONDS = 900
+SESSION_TTL_SECONDS = 8 * 60 * 60
 WORK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@+\-]{0,127}\Z")
 REQUIRED_COMPANY_CLAIMS = {
     "workid", "username", "cnname", "depart", "role", "iat", "nbf", "exp", "iss", "aud",

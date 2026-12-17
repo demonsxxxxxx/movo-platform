@@ -153,7 +153,7 @@ def test_first_sign_in_provisions_one_account_and_reuses_even_after_alias_change
     first, second = directory_db.end_user_sessions.rows
     assert {first["user_id"], second["user_id"]} == {str(employee["_id"])}
     assert first["enterprise_binding_id"] == str(binding["_id"])
-    assert 0 < (first["expires_at"] - first["created_at"]).total_seconds() <= 60
+    assert (first["expires_at"] - first["created_at"]).total_seconds() == enterprise_identity.SESSION_TTL_SECONDS
     assert client.post(admin_url, headers=company_header()).status_code == 403
     assert directory_db.admin_accounts.rows == []
     result = client.post(admin_url, headers=company_header(role="developer"))
@@ -373,7 +373,7 @@ def test_flag_tenant_employee_binding_and_native_user_session(pilot):
     assert session["enterprise_work_id"] == "E01"
     assert db.user_identities.find_one.await_args.args[0]["provider"] == "ad"
     assert session["main_id"] == cfg.MOVO_ENTERPRISE_MAIN_ID
-    assert (session["expires_at"] - session["created_at"]).total_seconds() == 900
+    assert (session["expires_at"] - session["created_at"]).total_seconds() == enterprise_identity.SESSION_TTL_SECONDS
     db.end_users.find_one.return_value = None
     assert client.post("/auth/enterprise/login/user", headers=headers).status_code == 403
 
@@ -404,7 +404,8 @@ def test_native_admin_session_is_tenant_and_binding_scoped(pilot):
     assert stored["enterprise_user_id"] == str(employee["_id"])
     assert stored["enterprise_binding_id"] == str(binding_id)
     assert stored["enterprise_revision"] == "rev-1"
-    assert 0 < (stored["expires_at"] - datetime.now(timezone.utc)).total_seconds() <= 900
+    remaining = (stored["expires_at"] - datetime.now(timezone.utc)).total_seconds()
+    assert enterprise_identity.SESSION_TTL_SECONDS - 5 < remaining <= enterprise_identity.SESSION_TTL_SECONDS
 
 
 @pytest.mark.asyncio

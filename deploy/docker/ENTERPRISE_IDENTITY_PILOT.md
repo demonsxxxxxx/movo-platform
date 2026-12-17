@@ -87,13 +87,16 @@ Windows browser sign-in after verifier rotation or a deployment source change.
   and invitation acceptance are disabled. Only the local system operator can
   maintain directory, account and position-role records. Keep the single
   system-operator recovery account tightly controlled.
-- Pilot sessions last up to 15 minutes and are capped by the company token's
-  remaining lifetime. A sign-in with a token that no longer grants admin
-  authority disables the managed admin record and revokes its sessions.
+- Pilot sessions last up to 8 hours. The company token authenticates the
+  sign-in; the resulting MOVO session has its own fixed lifetime. A sign-in
+  with a token that no longer grants admin authority disables the managed
+  admin record and revokes its sessions.
   Disable the employee in MOVO to block sign-in and revoke both types of
   sessions. Deleting the employee and binding is not a sign-in block: if AD
   still authenticates them, a later sign-in can provision an account. Changes
-  in AD do not push revocation to existing sessions in this pilot.
+  in AD do not push revocation to existing sessions in this pilot; those
+  sessions remain valid until the 8-hour expiry, logout, or an explicit MOVO
+  disable/revoke action.
 - Roll back the pilot switch on both APIs together. Rotate MOVO signing secrets
   or explicitly revoke old sessions when switching authentication modes in an
   existing test instance if old native sessions must not be accepted again.
@@ -135,7 +138,7 @@ are bound to the installation, version, archive ID and digest automatically.
 For remote packages the binding uses the configured source and registry;
 use an uploaded archive when byte-for-byte verification is required.
 
-Chat API stores the JWT encrypted in the short-lived login session. Each
+Chat API stores the JWT encrypted in the login session. Each
 plugin UI uses a separate runtime for that login. Each credential request
 rechecks the session, AD binding and current plugin access. Personal plugins,
 including same-name overrides, never receive the provider. Disabling a plugin,
