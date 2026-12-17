@@ -37,6 +37,7 @@ import {
   noteSessionLiveControlFrame,
   noteSessionLiveData,
   startSessionLiveStream,
+  sessionLiveReconnectDelayMs,
   type SessionLiveAccessRevokedReason,
   type SessionLiveExecutionEvent,
   type SessionLiveStreamHandle,
@@ -186,6 +187,8 @@ export type ChatRuntimePane = {
 export type PaneLiveAuth = { userId: string; mainId?: string; authToken?: string | null }
 
 type SendInput = {
+  /** Supply the original request identity only when replaying this same send. */
+  requestId?: string
   text: string
   images: File[]
   documents: PendingRuntimeDocument[]
@@ -235,6 +238,12 @@ const MAX_CACHED_PANES = 8
 function nextLocalKey() {
   localSeq += 1
   return `local_${Date.now()}_${localSeq}`
+}
+
+function newChatRequestId() {
+  // getRandomValues also works on a LAN served without a secure context.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return 'm_' + Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function nextMessageId() {
@@ -375,6 +384,7 @@ function markUnread(sessionId: string) {
 function setPaneRunning(pane: ChatRuntimePane, running: boolean) {
   const wasRunning = pane.running
   pane.running = running
+  if (!running) pane.stopping = false
   if (wasRunning && !running && pane.sessionId && pane.key !== state.activeKey) {
     markUnread(pane.sessionId)
   }
@@ -423,15 +433,35 @@ function paneLiveCallbackValid(pane: ChatRuntimePane, generation: number, sessio
   return findPaneByKey(pane.key) === pane && pane.liveGeneration === generation && pane.sessionId === sessionId
 }
 
-async function refreshPaneLiveState(pane: ChatRuntimePane, generation: number, sessionId: string, reopen: boolean) {
+function isRecoveryDenied(error: unknown): boolean {
+  return error instanceof ChatStreamHttpError && [401, 403, 404, 410].includes(error.status)
+}
+
+async function refreshPaneLiveState(
+  pane: ChatRuntimePane, generation: number, sessionId: string, reopen: boolean, attempt = 0,
+) {
   const auth = pane.liveAuth
   if (!auth || !paneLiveCallbackValid(pane, generation, sessionId)) return
   const sequence = pane.liveRefreshSeq + 1
   pane.liveRefreshSeq = sequence
+  const current = () => paneLiveCallbackValid(pane, generation, sessionId) && pane.liveRefreshSeq === sequence
+  const retryControl = (error: unknown) => {
+    // A control response parks the transport until a new snapshot succeeds.
+    if (!reopen || !current()) return
+    const status = (error as { response?: { status?: number } })?.response?.status
+    if (isRecoveryDenied(error) || (status && [401, 403, 404, 410].includes(status))) {
+      markAccessLost(pane.key, 'participant_removed')
+      return
+    }
+    setTimeout(() => {
+      if (current()) void refreshPaneLiveState(pane, generation, sessionId, true, attempt + 1)
+    }, sessionLiveReconnectDelayMs(attempt))
+  }
   let detail: SessionDetail
   try {
     detail = await getSession(sessionId, auth.userId, auth.mainId, auth.authToken)
-  } catch {
+  } catch (error) {
+    retryControl(error)
     return
   }
   if (!paneLiveCallbackValid(pane, generation, sessionId) || pane.liveRefreshSeq !== sequence) return
@@ -449,16 +479,40 @@ async function refreshPaneLiveState(pane: ChatRuntimePane, generation: number, s
   // T8: the snapshot may have materialized rows for early foreign frames;
   // apply them in stream order (event_id-deduped, rows are never created here).
   flushPendingForeignExecutions(pane)
+  const active = detail.active_run?.message_id
+  if (reopen && active && !pane.localPostPending && active !== pane.localPostMessageId) {
+    // A snapshot can mint its live_cursor after reading message bodies.
+    // Bridge that window via the message journal, deduplicating by event ID.
+    let after = 0
+    try {
+      while (current()) {
+        const page = await fetchChatMessageEvents(active, after, { authToken: auth.authToken })
+        if (!current()) return
+        const row = pane.messages.find((item) => item.role === 'assistant' && item.message_id === active)
+        if (!row) break
+        for (const event of page.events) applyExecutionEventToMessage(pane, row, event)
+        if (!page.has_more || page.next_cursor <= after) break
+        after = page.next_cursor
+      }
+    } catch (error) {
+      retryControl(error)
+      return
+    }
+  }
   await refreshAfterRun(runtimeCallbacks, sessionId)
-  if (!reopen || !paneLiveCallbackValid(pane, generation, sessionId)) return
+  if (!reopen || !current()) return
   // T6 contract: every control invalidation counts toward the three-frame cap,
   // even when the authoritative payload carries no cursor to reopen from.
   const delay = noteSessionLiveControlFrame(pane.key)
   if (delay > 0) await new Promise<void>((resolve) => { setTimeout(resolve, delay) })
   const handle = pane.liveStream
   const cursor = typeof detail.live_cursor === 'string' && detail.live_cursor ? detail.live_cursor : null
-  if (!handle || !cursor) return
-  if (pane.liveStream !== handle || !paneLiveCallbackValid(pane, generation, sessionId)) return
+  if (!handle || !current()) return
+  if (!cursor) {
+    stopPaneLiveStream(pane)
+    startPaneLiveStream(pane)
+    return
+  }
   handle.openFreshStream(cursor)
 }
 
@@ -605,6 +659,10 @@ function markAccessLost(paneKey: string, reason: SessionLiveAccessRevokedReason)
   if (!pane || pane.accessLost) return
   pane.accessLost = true
   pane.accessLostReason = reason
+  pane.running = false
+  pane.stopping = false
+  pane.activeAuthToken = null
+  pane.activeAssistantMessageId = null
   stopPaneLiveStream(pane)
   pane.activeStream?.abort()
   pane.activeStream = null
@@ -797,7 +855,7 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     display_name: null,
     avatar_url: null,
   }
-  const localPostUserMessageId = nextMessageId()
+  const localPostUserMessageId = input.requestId || newChatRequestId()
   const userMessage: RuntimeMessage = {
     _id: nextMessageId(),
     message_id: localPostUserMessageId,
@@ -838,11 +896,9 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     ) {
       backendTerminalReceived = true
     }
-    const accepted = applyExecutionEventToMessage(pane, msg, ev)
-    if (accepted && options.fromBackend) {
-      const sequence = Number(ev.stream_seq_end || ev.stream_seq || 0)
-      backendEventCursor = sequence > 0 ? Math.max(backendEventCursor, sequence) : backendEventCursor + 1
-    }
+    // POST sequence numbers describe the local display stream, not the
+    // durable projection log. Only /events can advance backendEventCursor.
+    applyExecutionEventToMessage(pane, msg, ev)
   }
 
   const recoverDisconnectedStream = async (showRecoveryEvent = true): Promise<boolean> => {
@@ -867,12 +923,19 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     while (!ctrl.signal.aborted) {
       try {
         const recovered = await fetchChatMessageEvents(messageId, after, { authToken: input.authToken })
+        if (ctrl.signal.aborted || pane.accessLost || pane.operationId !== operationId) return false
         assistantMsg._connectionLostAt = undefined
         for (const ev of recovered.events) applyAssistantEvent(ev, { fromBackend: true })
+        const previous = after
         after = recovered.next_cursor
-        backendEventCursor = recovered.next_cursor
+        backendEventCursor = after
+        if (recovered.has_more && after > previous) continue
         if (!recovered.live && recovered.status !== 'live') return true
-      } catch {
+      } catch (error) {
+        if (isRecoveryDenied(error)) {
+          markAccessLost(pane.key, 'participant_removed')
+          return false
+        }
         // The recovery endpoint can be unavailable during the same network outage.
       }
       await new Promise((resolve) => setTimeout(resolve, 2000))
@@ -1134,29 +1197,49 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
         const controller = new AbortController()
         pane.abortController = controller
         pane.activeAssistantMessageId = assistant._id || null
-        if (runInitiatorUserId === userId) setPaneRunning(pane, true)
+        if (runInitiatorUserId === userId) {
+          // A restored run has no POST reader but is already admitted. Bind
+          // stop to this exact message, never to the next run in the session.
+          pane.activeAuthToken = authToken
+          pane.activeStream = {
+            sessionId: detail.id,
+            messageId: detail.active_run.message_id,
+            ready: Promise.resolve(),
+            done: Promise.resolve(),
+            abort: () => controller.abort(),
+          }
+          setPaneRunning(pane, true)
+        }
         void (async () => {
           const store = restoredStore
           store.resumeLive()
-          let cursor = Math.max(0, ...store.state.rawEvents.map((event) => Number(event.stream_seq_end || event.stream_seq || 0)))
+          // Mixed history can include local display ordinals. Start with the
+          // durable log and let the per-message event ID set reconcile overlap.
+          let cursor = 0
           try {
             try {
               while (!controller.signal.aborted) {
                 const recovered = await fetchChatMessageEvents(detail.active_run!.message_id, cursor, { authToken })
-                assistant._connectionLostAt = undefined
-                for (const event of recovered.events) {
-                  if (!isExecutionEventV3(event)) continue
-                  store.applyEvent(event)
-                  applyAssistantContentEvent(assistant, event)
-                  const transition = browserInterventionTransition(event)
-                  if (transition.kind === 'cleared') pane.activeIntervention = null
-                  if (transition.kind === 'activated') pane.activeIntervention = transition.intervention
+                if (controller.signal.aborted || pane.accessLost || pane.abortController !== controller) return
+                const target = pane.messages.find((item) => item.message_id === detail.active_run?.message_id)
+                if (!target) return
+                if (pane.activeStream && pane.activeStream.messageId === detail.active_run!.message_id) {
+                  if (recovered.epoch != null) pane.activeStream.turnEpoch ??= recovered.epoch
+                  if (recovered.stopping) pane.stopping = true
                 }
+                target._connectionLostAt = undefined
+                for (const event of recovered.events) applyExecutionEventToMessage(pane, target, event)
+                const previous = cursor
                 cursor = recovered.next_cursor
+                if (recovered.has_more && cursor > previous) continue
                 if (!recovered.live && recovered.status !== 'live') break
                 await new Promise((resolve) => setTimeout(resolve, 2000))
               }
-            } catch {
+            } catch (error) {
+              if (isRecoveryDenied(error)) {
+                markAccessLost(pane.key, 'participant_removed')
+                return
+              }
               assistant._connectionLostAt = Date.now()
               // Sidebar polling and a future re-open provide another recovery path.
             }
@@ -1184,9 +1267,13 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
               })
             }
           } finally {
-            if (pane.abortController === controller) pane.abortController = null
-            pane.activeAssistantMessageId = null
-            setPaneRunning(pane, false)
+            if (pane.abortController === controller) {
+              pane.abortController = null
+              pane.activeStream = null
+              pane.activeAuthToken = null
+              pane.activeAssistantMessageId = null
+              setPaneRunning(pane, false)
+            }
             if (pane.sessionId) await reconcileFinishedMessage(pane, pane.sessionId)
             await refreshAfterRun(callbacks, pane.sessionId)
           }

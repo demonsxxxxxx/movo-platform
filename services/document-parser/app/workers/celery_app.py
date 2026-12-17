@@ -3,6 +3,7 @@ from __future__ import annotations
 from celery import Celery
 
 from app.core.config import settings
+from app.workers.queues import routes
 
 celery_app = Celery(
     "askai_document_processing",
@@ -12,6 +13,7 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
+    task_routes={name: {"queue": target} for name, target in routes(settings).items()},
     task_default_queue=settings.celery_queue,
     task_serializer="json",
     accept_content=["json"],

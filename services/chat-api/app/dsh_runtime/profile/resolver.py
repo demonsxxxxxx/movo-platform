@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.dsh_runtime.dispatch_fence import credential_scope
 from app.dsh_runtime.model_gateway.token import ModelGatewayTokenService
 from app.dsh_runtime.tool_gateway.token import ToolGatewayTokenService
 from .enterprise_approval_policy import skips_enterprise_approval
@@ -33,7 +34,9 @@ class RuntimeProfileResolver:
         snapshot = await self._store.get(profile_version)
         if tenant_id is not None and snapshot.tenant_id != tenant_id:
             raise ValueError("cross-tenant Runtime Profile access is forbidden")
+        dispatch_scope = await credential_scope(snapshot)
         token = self._tokens.issue(
+            **dispatch_scope,
             tenant_id=snapshot.tenant_id,
             profile_version=snapshot.profile_version,
             model_instance_id=snapshot.model_instance_id,
@@ -44,6 +47,7 @@ class RuntimeProfileResolver:
             if self._tool_tokens is None or not self._tool_gateway_url:
                 raise ValueError("Tool-enabled Runtime Profile has no Tool Gateway binding")
             tool_token = self._tool_tokens.issue(
+                **dispatch_scope,
                 tenant_id=snapshot.tenant_id,
                 user_id=snapshot.subject_user_id,
                 profile_version=snapshot.profile_version,

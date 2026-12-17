@@ -61,7 +61,17 @@ movo_write_backup() {
   )
 }
 
+movo_require_local_backup_mode() {
+  case "${MOVO_MULTI_NODE:-$(dotenv_value MOVO_MULTI_NODE)}" in
+    ""|0|false|off) return 0 ;;
+    *)
+      printf '%s\n' 'Local volume backup/restore is unavailable in cluster mode. See deploy/cluster/README.md.' >&2
+      return 2 ;;
+  esac
+}
+
 movo_backup() {
+  movo_require_local_backup_mode || return 2
   local requested="${1:-}"
   local target_dir prefix timestamp
   prefix="$(movo_volume_prefix)"
@@ -90,6 +100,7 @@ movo_backup() {
 }
 
 movo_restore() {
+  movo_require_local_backup_mode || return 2
   local source_dir="$1"
   local confirmed="${2:-false}"
   local prefix archived_prefix suffix volume

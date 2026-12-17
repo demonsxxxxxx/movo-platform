@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 import logging
 from typing import Any
 
@@ -24,8 +24,11 @@ async def nonempty_model_stream(
     kwargs: dict[str, Any],
     *,
     model: str,
+    before_attempt: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[LLMResponse]:
     for attempt in range(2):
+        if before_attempt is not None:
+            await before_attempt()
         received_output = False
         async for chunk in client.astream(messages, **kwargs):
             if chunk.content or chunk.tool_calls:

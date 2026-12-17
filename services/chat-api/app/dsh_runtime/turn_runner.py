@@ -96,6 +96,8 @@ class DshTurnRunner:
         image_owner_user_id: str | None = None,
         mcp_login: McpTurnLogin | None = None,
     ) -> None:
+        clustered = getattr(self._bindings, "clustered", False) is True
+        skipped_stale = 0
         status = "interrupted"
         assistant_text = ""
         history_events: list[dict[str, Any]] = []
@@ -143,7 +145,6 @@ class DshTurnRunner:
             # may point inside reimported history. Only post-head events flow.
             attach_after = await self._attach_cursor(binding, message_id)
             last_native_cursor = max(last_native_cursor, attach_after)
-            skipped_stale = 0
             # Refresh before the first model call so a long-lived Runtime uses
             # the current speaker-scoped credential for usage attribution.
             await credential_lease.refresh_now()
@@ -163,6 +164,8 @@ class DshTurnRunner:
             )
             delivery_prompt = turn_output_prompt(binding, message_id)
             references = reference_prompt((turn_context or {}).get("knowledge_references") or [])
+            if clustered and not await self._bindings.owns_turn(binding, dispatch=True):
+                raise asyncio.CancelledError
             await self._gateway.send(
                 SendRequest(
                     session_id=str(binding["kernel_session_id"]),
@@ -172,7 +175,9 @@ class DshTurnRunner:
                     temporal_context=temporal_context,
                     turn_context=kernel_turn_context(turn_context),
                     mcp_turn=mcp_turn,
-                )
+                ),
+                **({"before_dispatch": lambda: self._bindings.owns_turn(binding, dispatch=True)}
+                   if clustered else {}),
             )
             credential_lease.start()
             async for event, assistant_kind in classified_turn_events(
@@ -185,6 +190,8 @@ class DshTurnRunner:
                     last_native_cursor = max(last_native_cursor, event.cursor)
                     skipped_stale += 1
                     continue
+                if clustered and not await self._bindings.owns_turn(binding):
+                    raise asyncio.CancelledError
                 native_event_count += 1
                 if event.type == "tool.approval.requested":
                     await credential_lease.refresh_now()
@@ -203,6 +210,10 @@ class DshTurnRunner:
                 ):
                     successful_plugin_tools.add(str(projected["payload"].get("name") or ""))
                 is_terminal = event.type in {"turn.completed", "runtime.failed"}
+                if clustered and (projected or {}).get("type") == "run.cancelled":
+                    # Only the cancellation worker confirms both DSH and its jobs
+                    # stopped. Keep previous events, withhold the early terminal.
+                    raise asyncio.CancelledError
                 if projected is not None:
                     projected = await self._publish_kernel(
                         message_id,
@@ -246,6 +257,19 @@ class DshTurnRunner:
                         await self._turn_events.flush(message_id)
                     break
         except asyncio.CancelledError:
+            if clustered:
+                # Shutdown or lease loss is not evidence that the Host stopped.
+                await credential_lease.stop()
+                try:
+                    await writer.close()
+                    await self._finish_side_events(message_id)
+                except Exception:
+                    await writer.abort()
+                    if self._turn_events is not None:
+                        await self._turn_events.abort(message_id)
+                finally:
+                    live_stream.finish()
+                return "interrupted"
             # Cancellation records intent; the durable writer is NOT aborted
             # before the coordinator runs, so the finalizer's flush step keeps
             # every already-queued row and the terminal state stays durable.
@@ -272,6 +296,17 @@ class DshTurnRunner:
         except Exception as exc:
             await writer.abort()
             writer_aborted = True
+            if clustered:
+                try:
+                    authorized = await self._bindings.owns_turn(binding, dispatch=True)
+                except Exception:
+                    authorized = False
+                if not authorized:
+                    await credential_lease.stop()
+                    if self._turn_events is not None:
+                        await self._turn_events.abort(message_id)
+                    live_stream.finish()
+                    return "interrupted"
             status = "failed"
             terminal_projection = await self._best_effort_failure(
                 binding=binding,
@@ -284,6 +319,17 @@ class DshTurnRunner:
         if status == "interrupted":
             await writer.abort()
             writer_aborted = True
+            if clustered:
+                try:
+                    authorized = await self._bindings.owns_turn(binding, dispatch=True)
+                except Exception:
+                    authorized = False
+                if not authorized:
+                    await credential_lease.stop()
+                    if self._turn_events is not None:
+                        await self._turn_events.abort(message_id)
+                    live_stream.finish()
+                    return "interrupted"
             status = "failed"
             terminal_projection = await self._best_effort_failure(
                 binding=binding,
@@ -337,6 +383,16 @@ class DshTurnRunner:
                 ),
             )
         except Exception as exc:
+            if clustered:
+                # A different writer may already have committed a result.
+                # Never synthesize a contradictory failure on this stream.
+                terminal_projection = None
+                status = "interrupted"
+                await writer.abort()
+                if self._turn_events is not None:
+                    await self._turn_events.abort(message_id)
+                logger.exception("turn requires reconciliation", extra={"message_id": message_id})
+                return status
             status = "failed"
             terminal_projection = await self._failure_projection(
                 binding=binding,
@@ -352,7 +408,7 @@ class DshTurnRunner:
                 pass
         finally:
             await credential_lease.stop()
-            if self._plugin_invocations and successful_plugin_tools:
+            if self._plugin_invocations and successful_plugin_tools and status != "interrupted":
                 await self._plugin_invocations.record(
                     tenant_id=str(binding["tenant_id"]),
                     user_id=str(binding["user_id"]),
@@ -393,7 +449,10 @@ class DshTurnRunner:
         if cursor <= 0:
             return
         try:
-            await self._bindings.advance_cursor(str(binding["binding_id"]), int(cursor))
+            await self._bindings.advance_cursor(
+                str(binding["binding_id"]), int(cursor),
+                **({"message_id": message_id} if getattr(self._bindings, "clustered", False) is True else {}),
+            )
         except Exception:
             logger.warning(
                 "failed to advance DSH binding cursor",

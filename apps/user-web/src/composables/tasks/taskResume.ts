@@ -46,6 +46,8 @@ export function startTaskResumeStream(input: {
       options.onAccepted?.()
       handle.sessionId = response.headers.get('X-Session-Id')
       handle.messageId = response.headers.get('X-Message-Id')
+      const epoch = Number(response.headers.get('X-Turn-Epoch'))
+      if (Number.isSafeInteger(epoch) && epoch > 0) handle.turnEpoch = epoch
       if (handle.messageId) options.onMessageId?.(handle.messageId)
       readiness.settle()
       if (!response.body) throw new Error('No response body')

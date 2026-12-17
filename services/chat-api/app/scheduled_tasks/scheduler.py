@@ -4,6 +4,7 @@ import asyncio
 import logging
 import uuid
 
+from app.dsh_runtime import node_identity as node
 from .repository import scheduled_task_repository
 from .runner import scheduled_chat_runner
 from .dsh_execution import scheduled_dsh_execution
@@ -53,6 +54,8 @@ class ScheduledTaskScheduler:
             await self._execute_claimed(job, claimed)
 
     async def _execute_claimed(self, job: dict, run: dict) -> None:
+        if node.MULTI_NODE and not await scheduled_task_repository.route_claimed_run(job, run):
+            return
         await scheduled_chat_runner.start(job, run)
         if not bool(run.get("manual")):
             await scheduled_task_repository.release_after_dispatch(
@@ -77,6 +80,9 @@ class ScheduledTaskScheduler:
     async def _loop(self) -> None:
         while not self._stopping.is_set():
             try:
+                if node.MULTI_NODE and not node.available_slots():
+                    await asyncio.sleep(1)
+                    continue
                 await self._recover_pending()
                 for _ in range(20):
                     job = await scheduled_task_repository.claim_due_job(worker_id=self.worker_id)

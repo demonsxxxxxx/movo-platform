@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from app.knowledge_references.models import KnowledgeReference
 
+import hashlib
 import os
 from typing import Any, Literal
 
@@ -24,6 +25,9 @@ from app.core.db import get_db
 from app.core.quota_policy import QuotaExceededError, assert_quota_available
 from app.core.tenant import resolve_main_id
 from app.dsh_runtime.application import dsh_runtime_application
+from app.dsh_runtime.cancel_intents import CancelTargetChanged
+from app.dsh_runtime.node_identity import MULTI_NODE
+from app.dsh_runtime.request_ledger import RequestConflict
 from app.dsh_runtime.chat_service import ConversationBusyError, STREAM_HEARTBEAT_SECONDS
 from app.dsh_runtime.conversation import ConversationRepository
 from app.dsh_runtime.conversation.participants_repository import (
@@ -100,6 +104,8 @@ class ChatRequest(BaseModel):
 
 class CancelRequest(BaseModel):
     session_id: str
+    message_id: str | None = Field(default=None, min_length=1, max_length=256)
+    epoch: int | None = Field(default=None, strict=True, ge=1, le=9_007_199_254_740_991)
 
 
 class DesktopRuntimeProfileRequest(BaseModel):
@@ -197,11 +203,16 @@ async def chat_completions(
     request: ChatRequest,
     authorization: str | None = Header(default=None),
     x_user_message_id: str | None = Header(default=None),
+    x_movo_target: str | None = Header(default=None),
 ):
+    message_id = _accepted_user_message_id(x_user_message_id)
+    if MULTI_NODE and message_id is None:
+        raise HTTPException(status_code=422, detail="valid_user_message_id_required")
     return await _start_chat_completions(
         request,
         authorization,
-        user_message_id=_accepted_user_message_id(x_user_message_id),
+        user_message_id=message_id,
+        forwarded_node=x_movo_target if isinstance(x_movo_target, str) else None,
     )
 
 
@@ -211,6 +222,7 @@ async def _start_chat_completions(
     *,
     trusted_turn_context: dict[str, Any] | None = None,
     user_message_id: str | None = None,
+    forwarded_node: str | None = None,
 ):
     """Internal start helper; trusted context is never part of ChatRequest."""
     resolved = await _resolve_session_user(authorization if isinstance(authorization, str) else None)
@@ -242,6 +254,23 @@ async def _start_chat_completions(
     ):
         raise HTTPException(status_code=400, detail="plugin_command_attachments_not_supported")
     conversation_id = str(output_spec.get("task_id") or output_spec.get("session_id") or "").strip() or None
+    if MULTI_NODE and trusted_turn_context and user_message_id is None:
+        resume = trusted_turn_context.get("browser_resume") or {}
+        suspension_id = resume.get("suspension_id")
+        if not suspension_id:
+            raise HTTPException(status_code=422, detail="missing_resume_identity")
+        user_message_id = "resume-" + hashlib.sha256(str(suspension_id).encode()).hexdigest()
+    if MULTI_NODE and not trusted_turn_context:
+        if user_message_id is None:
+            raise HTTPException(status_code=422, detail="valid_user_message_id_required")
+        from app.dsh_runtime.node_routing import forward_chat
+
+        forwarded = await forward_chat(
+            request, authorization, tenant_id=tenant_id, user_id=user_id,
+            conversation_id=conversation_id, message_key=user_message_id, forwarded=forwarded_node,
+        )
+        if forwarded is not None:
+            return forwarded
     # F2 re-admission (no new client contract): the stable claim token is
     # derived from the already-validated, already-echoed X-User-Message-Id —
     # a retry of the same client message re-admits the same turn
@@ -271,6 +300,12 @@ async def _start_chat_completions(
             user_message_id=user_message_id,
             mcp_login=mcp_login,
         )
+    except RequestConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": exc.code, "session_id": exc.conversation_id,
+                    "retryable": exc.code in {"request_pending", "request_retry"}},
+        ) from exc
     except ConversationBusyError as exc:
         raise HTTPException(
             status_code=409,
@@ -311,6 +346,7 @@ async def _start_chat_completions(
             "X-Chat-Heartbeat-Seconds": str(STREAM_HEARTBEAT_SECONDS),
             "X-Session-Id": turn.conversation_id,
             "X-Message-Id": turn.message_id,
+            **({"X-Turn-Epoch": str(turn.epoch)} if MULTI_NODE and turn.epoch is not None else {}),
             "X-User-Message-Id": turn.user_message_id,
             "X-Execution-Protocol": "3",
             "X-Agent-Kernel": "dsh",
@@ -322,8 +358,10 @@ async def _start_chat_completions(
 async def chat_entry(
     request: ChatRequest,
     authorization: str | None = Header(default=None),
+    x_user_message_id: str | None = Header(default=None),
+    x_movo_target: str | None = Header(default=None),
 ):
-    return await chat_completions(request, authorization)
+    return await chat_completions(request, authorization, x_user_message_id, x_movo_target)
 
 
 @router.post("/desktop/dsh/runtime-profile", response_model=ApiResponse)
@@ -670,6 +708,17 @@ async def chat_cancel(
         tenant_id=tenant_id, user_id=user_id, conversation_id=payload.session_id
     )
     try:
+        if MULTI_NODE:
+            if not payload.message_id or payload.epoch is None:
+                raise HTTPException(status_code=422, detail="cancel_target_required")
+            status = await dsh_runtime_application.require_chat().request_cancel(
+                payload.session_id, tenant_id=tenant_id, user_id=user_id,
+                message_id=payload.message_id, epoch=payload.epoch,
+            )
+            return ApiResponse(
+                code=0, message=status,
+                data={"status": status, "message_id": payload.message_id, "epoch": payload.epoch},
+            )
         await dsh_runtime_application.require_tools().cancel_conversation(
             tenant_id=tenant_id,
             user_id=user_id,
@@ -680,6 +729,8 @@ async def chat_cancel(
             tenant_id=tenant_id,
             user_id=user_id,
         )
+    except CancelTargetChanged as exc:
+        raise HTTPException(status_code=409, detail={"code": "cancel_target_changed"}) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="session_not_found") from exc
     except CancelNotAllowedError as exc:

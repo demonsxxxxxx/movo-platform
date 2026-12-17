@@ -410,7 +410,9 @@ def test_valid_resume_behind_high_water_picks_up_rows_landing_midpoll(real_mongo
     _mark_active_run(harness, session_id, message_id=message_id, run_id="run-resume")
     _seed_execution_rows(harness, message_id, seqs=[1, 2, 3, 4])
     cursor = _mint_cursor(
-        session_id, last_message_seq=1, active_message_id=message_id, active_stream_seq=1
+        session_id,
+        revision=harness.run(_service(harness).poll(session_id, tenant_id=TENANT, user_id=OWNER)).revision,
+        last_message_seq=1, active_message_id=message_id, active_stream_seq=1
     )
 
     async def midpoll():
@@ -882,7 +884,9 @@ def test_above_high_water_cursor_is_rejected_via_the_s1_probe(real_mongo_db):
     # last_message_seq passes the durable high-water check; the active
     # position points above the stored rows, so the S-1 probe finds nothing
     cursor = _mint_cursor(
-        session_id, last_message_seq=1, active_message_id=message_id, active_stream_seq=5
+        session_id,
+        revision=harness.run(_service(harness).poll(session_id, tenant_id=TENANT, user_id=OWNER)).revision,
+        last_message_seq=1, active_message_id=message_id, active_stream_seq=5
     )
 
     result = harness.run(
@@ -963,7 +967,9 @@ def test_non_contiguous_healthy_ordinals_resume_from_the_correct_position(real_m
     _mark_active_run(harness, session_id, message_id=message_id, run_id="run-blocks")
     _seed_execution_rows(harness, message_id, seqs=[1, 2, 3, 10, 11, 12])
     cursor = _mint_cursor(
-        session_id, last_message_seq=1, active_message_id=message_id, active_stream_seq=3
+        session_id,
+        revision=harness.run(_service(harness).poll(session_id, tenant_id=TENANT, user_id=OWNER)).revision,
+        last_message_seq=1, active_message_id=message_id, active_stream_seq=3
     )
 
     result = harness.run(
@@ -1863,7 +1869,9 @@ def test_t3_runner_terminal_exits_matrix(real_mongo_db, monkeypatch):
     )["content"] == "hi"
 
     cursor = _mint_cursor(
-        session_a, last_message_seq=1, active_message_id=message_a, active_stream_seq=seqs_a[0]
+        session_a,
+        revision=harness.run(_service(harness).poll(session_a, tenant_id=TENANT, user_id=OWNER)).revision,
+        last_message_seq=1, active_message_id=message_a, active_stream_seq=seqs_a[0]
     )
     replay = harness.run(
         _service(harness).poll(
@@ -2053,21 +2061,16 @@ def test_t3_recovery_and_live_service_convergence(real_mongo_db):
         ConversationRepository(harness.db).message(message_a, tenant_id=TENANT, user_id=OWNER)
     )["execution_events"][-1]["type"] == "run.completed"
 
-    # (b) the live service reconciles exactly once per service instance
-    session_b = _create_session(harness)
-    session_b_id = str(session_b["_id"])
-    calls: list[str] = []
-
-    async def reconciler(candidate: str) -> None:
-        calls.append(candidate)
-
-    service_b = SessionLiveService(**_service_kwargs(harness), claim_reconciler=reconciler)
-    harness.run(service_b.poll(session_b_id, tenant_id=TENANT, user_id=OWNER))
-    harness.run(service_b.poll(session_b_id, tenant_id=TENANT, user_id=OWNER))
-    assert calls == [session_b_id]
-
-    # (c) the live service converges an orphaned claim before the first poll
+    # T02: a subscriber on B cannot declare A's live claim orphaned.
     session_c, _message_c, _binding_c = _t3_seed_claimed_turn(harness, message_id="msg-live")
+    before = _t3_binding(harness, session_c)
+    for _ in range(2):
+        result = harness.run(_service(harness).poll(session_c, tenant_id=TENANT, user_id=OWNER))
+        assert result.kind == "data"
+        assert _t3_binding(harness, session_c) == before
+        assert _t3_session_doc(harness, session_c)["active_run"]["message_id"] == _message_c
+
+    # A separate owner-driven recovery can still reconcile a missing host.
     recovery_c = TurnTerminalRecovery(
         gateway=_T3Gateway(events_error=DshNotFoundError("no such session")),
         conversations=ConversationRepository(harness.db),
@@ -2075,15 +2078,11 @@ def test_t3_recovery_and_live_service_convergence(real_mongo_db):
         events=KernelEventRepository(harness.db),
         profiles=_T3Profiles(),
     )
-    service_c = SessionLiveService(
-        **_service_kwargs(harness), claim_reconciler=recovery_c.reconcile_session_claims
-    )
-    result = harness.run(service_c.poll(session_c, tenant_id=TENANT, user_id=OWNER))
+    harness.run(recovery_c.reconcile_session_claims(session_c))
     current_c = _t3_binding(harness, session_c)
     assert current_c["active_turn"]["status"] == "failed"
     assert current_c["active_turn"]["claim_state"] == "finished"
     assert "active_run" not in _t3_session_doc(harness, session_c)
-    assert result.kind == "data"
 
 
 def test_t3_normalization_both_writers_ascending_distinct_with_zero_skipped(real_mongo_db):

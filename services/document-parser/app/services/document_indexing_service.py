@@ -4,15 +4,15 @@ from typing import Any
 
 from app.core.db import get_db
 from app.domain.jobs import IndexDocumentJobRequest
-from app.integrations.callbacks.admin_api_client import post_callback
-from app.repositories.job_repository import mark_job_succeeded, update_job_progress
+from app.repositories.job_repository import update_job_progress
 from app.services.embedding_provider import embed_texts
+from app.services.vector_profile import verify_profile
 from app.services.vector_store import get_vector_store
 
 CHUNK_COLLECTION = "knowledge_document_chunks"
 
 
-def run_document_index(job_id: str, request: IndexDocumentJobRequest) -> None:
+def run_document_index(job_id: str, request: IndexDocumentJobRequest, *, owner: str) -> dict:
     db = get_db()
     query = {
         "main_id": request.mainId,
@@ -26,8 +26,9 @@ def run_document_index(job_id: str, request: IndexDocumentJobRequest) -> None:
     config = dict(request.config or {})
     config["_mainId"] = request.mainId
     vector_store = get_vector_store(config)
+    verify_profile(db, vector_store, config, stage=request.chunkStage)
     vector_store.ensure_schema()
-    update_job_progress(job_id, 20)
+    update_job_progress(job_id, 20, owner=owner)
 
     index_config = dict(config.get("index") or {})
     batch_size = max(1, min(int(index_config.get("batchSize") or 32), 256))
@@ -37,6 +38,7 @@ def run_document_index(job_id: str, request: IndexDocumentJobRequest) -> None:
         batch = chunks[start : start + batch_size]
         texts = [_chunk_embedding_text(item, config) for item in batch]
         vectors = embed_texts(texts, config)
+        verify_profile(db, vector_store, config, stage=request.chunkStage, vectors=vectors)
         vector_store.upsert_chunks(batch, vectors)
         ids = [item["_id"] for item in batch]
         db[CHUNK_COLLECTION].update_many(
@@ -51,42 +53,14 @@ def run_document_index(job_id: str, request: IndexDocumentJobRequest) -> None:
             },
         )
         indexed += len(batch)
-        update_job_progress(job_id, 20 + int(indexed / total * 70))
+        update_job_progress(job_id, 20 + int(indexed / total * 70), owner=owner)
 
     result = {
         "indexedChunkCount": indexed,
         "vectorStoreType": "weaviate",
         "collectionName": vector_store.collection,
     }
-    post_callback(
-        request.callback.url,
-        request.callback.token,
-        {
-            "jobId": job_id,
-            "status": "succeeded",
-            **result,
-            "error": "",
-        },
-    )
-    mark_job_succeeded(job_id, result)
-
-
-def post_index_failure_callback(job_id: str, request: IndexDocumentJobRequest, message: str) -> None:
-    try:
-        post_callback(
-            request.callback.url,
-            request.callback.token,
-            {
-                "jobId": job_id,
-                "status": "failed",
-                "indexedChunkCount": 0,
-                "vectorStoreType": str((request.config.get("vectorStore") or {}).get("type") or "weaviate"),
-                "collectionName": str((request.config.get("vectorStore") or {}).get("collectionName") or ""),
-                "error": message[:2000],
-            },
-        )
-    except Exception:
-        return
+    return result
 
 
 def _chunk_embedding_text(chunk: dict[str, Any], config: dict[str, Any]) -> str:

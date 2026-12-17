@@ -9,7 +9,9 @@ from typing import Any
 from bson import ObjectId
 
 from app.dsh_runtime.bindings import KernelBindingRepository
+from app.dsh_runtime.cancel_intents import CancelTargetChanged, CancellationWorker, record_cancellation
 from app.dsh_runtime.contracts import CancelSessionRequest
+from app.dsh_runtime.node_identity import INSTANCE_ID, MULTI_NODE, NODE_ID
 from app.dsh_runtime.conversation import ConversationRepository
 from app.dsh_runtime.conversation.participants_repository import (
     SessionParticipantsRepository,
@@ -129,7 +131,38 @@ class TurnCancellationCoordinator:
         self._task_for_message = task_for_message
         self._finalizer = TurnStateFinalizer(bindings, conversations)
 
+    async def request_cancel(
+        self, conversation_id: str, *, tenant_id: str, user_id: str, message_id: str, epoch: int,
+    ) -> str:
+        db = self._conversations._sessions.database
+        conversation = await member_conversation(
+            db, SessionParticipantsRepository(db), conversation_id,
+            tenant_id=tenant_id, user_id=user_id,
+        )
+        assert_run_initiator(conversation, conversation_id=conversation_id, user_id=user_id)
+        return await record_cancellation(
+            self._bindings._collection, tenant_id=tenant_id, user_id=user_id,
+            conversation_id=conversation_id, message_id=message_id, epoch=epoch,
+        )
+
+    async def poll_cancellations(self, tools: Any) -> None:
+        if not MULTI_NODE:
+            return
+
+        async def stop_host(session_id: str) -> dict[str, Any]:
+            return await self._gateway.cancel(CancelSessionRequest(
+                session_id=session_id, cause="user_cancelled",
+            ))
+
+        await CancellationWorker(
+            self._bindings._collection, instance_id=INSTANCE_ID, node_id=NODE_ID,
+            tools=tools, stop_host=stop_host, task_for_message=self._task_for_message,
+            finalize=self._finalizer.finalize,
+        ).run()
+
     async def cancel(self, conversation_id: str, *, tenant_id: str, user_id: str) -> bool:
+        if MULTI_NODE:
+            raise CancelTargetChanged()
         try:
             conversation = await self._conversations.owned(
                 conversation_id, tenant_id=tenant_id, user_id=user_id

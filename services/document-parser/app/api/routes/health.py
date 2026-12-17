@@ -4,12 +4,14 @@ import socket
 import urllib.parse
 import urllib.request
 
+from redis import Redis
 from fastapi import APIRouter, Response, status
 
 from app.core.config import settings
 from app.core.db import get_db
 from app.services.docling_runtime import docling_runtime_status
 from app.workers.celery_app import celery_app
+from app.workers.queues import inspect_queues, routes
 
 router = APIRouter()
 
@@ -41,8 +43,11 @@ def ready(response: Response) -> dict:
     except Exception:
         checks["weaviate"] = False
 
+    queues = {}
     try:
-        checks["worker"] = bool(celery_app.control.inspect(timeout=1).ping())
+        with Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2) as broker:
+            queues = inspect_queues(celery_app, broker, set(routes(settings).values()))
+        checks["worker"] = all(item["ready"] for item in queues.values())
     except Exception:
         checks["worker"] = False
 
@@ -51,4 +56,4 @@ def ready(response: Response) -> dict:
     is_ready = all(checks.values())
     if not is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return {"status": "ok" if is_ready else "degraded", "service": "movo-document-processing-service", "checks": checks}
+    return {"status": "ok" if is_ready else "degraded", "service": "movo-document-processing-service", "checks": checks, "queues": queues}

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.dsh_runtime.bindings import KernelBindingRepository
+from app.dsh_runtime.bindings.repository import BindingReplacementConflict
 from app.dsh_runtime.contracts import CreateRuntimeRequest, CreateSessionRequest, SessionSpec
 from app.dsh_runtime.errors import DshRuntimeError
 from app.dsh_runtime.events.repository import KernelEventRepository
@@ -77,6 +78,8 @@ class RuntimeCoordinator:
         execution_mode: str | None = None,
         worktree: bool = False,
         replaces_binding_id: str | None = None,
+        transfer_from_node: str | None = None,
+        expected_checkpoint_id: str | None = None,
         seed_runtime_id: str | None = None,
         seed_session_id: str | None = None,
     ) -> dict[str, Any]:
@@ -119,6 +122,10 @@ class RuntimeCoordinator:
                 execution_mode=execution_mode,
                 worktree=worktree,
                 replaces_binding_id=replaces_binding_id,
+                **({
+                    "transfer_from_node": transfer_from_node,
+                    "expected_checkpoint_id": expected_checkpoint_id,
+                } if transfer_from_node else {}),
             )
         except Exception:
             await self._gateway.dispose_session(session.session_id)
@@ -141,6 +148,11 @@ class RuntimeCoordinator:
         argument. Without them (direct calls) the predecessor's values are
         kept. ``execution_location`` is always preserved.
         """
+        if getattr(self._bindings, "clustered", False) is True and (
+            binding.get("home_node") != self._bindings.node_id or binding.get("transfer_to")
+            or binding.get("deleting") or binding.get("reconciliation_required")
+        ):
+            raise BindingReplacementConflict("binding cannot be rotated on this Host")
         if self._attachment_transfer is not None:
             self._attachment_transfer.transfer(
                 source_key=self.isolation_key(str(binding["tenant_id"]), str(binding["profile_version"])),
@@ -162,6 +174,8 @@ class RuntimeCoordinator:
         model_instance_id: str,
     ) -> dict[str, Any]:
         """Replace a lost host session without trying to seed from it."""
+        if getattr(self._bindings, "clustered", False) is True and not binding.get("_validated_transfer_from"):
+            raise BindingReplacementConflict("missing verified recovery checkpoint")
         return await self._replace_binding(
             binding,
             profile_version=profile_version,
@@ -195,12 +209,18 @@ class RuntimeCoordinator:
             execution_mode=str(binding.get("execution_mode") or "") or None,
             worktree=bool(binding.get("worktree")),
             replaces_binding_id=str(binding["binding_id"]),
+            **({
+                "transfer_from_node": binding["_validated_transfer_from"],
+                "expected_checkpoint_id": binding.get("checkpoint_message_id"),
+            } if not seed and binding.get("_validated_transfer_from") else {}),
             seed_runtime_id=str(binding["runtime_id"]) if seed else None,
             seed_session_id=str(binding["kernel_session_id"]) if seed else None,
         )
 
     async def dispose_restored_session(self, binding: dict[str, Any]) -> bool:
         """Best-effort cleanup after a successor has durably copied the seed."""
+        if getattr(self._bindings, "clustered", False) is True and binding.get("home_node") != self._bindings.node_id:
+            return False
         try:
             await self._gateway.dispose_session(str(binding["kernel_session_id"]))
         except DshRuntimeError:
@@ -208,6 +228,16 @@ class RuntimeCoordinator:
         return True
 
     async def restore(self, binding: dict[str, Any]) -> dict[str, Any]:
+        clustered = getattr(self._bindings, "clustered", False) is True
+        if clustered:
+            active = binding.get("active_turn") or {}
+            if (binding.get("home_node") != self._bindings.node_id or binding.get("reconciliation_required")
+                    or binding.get("transfer_to") or binding.get("deleting")):
+                raise BindingReplacementConflict("session requires its home node or manual reconciliation")
+            if active.get("status") == "running" and (
+                active.get("claim_state") != "running" or not await self._bindings.owns_turn(binding)
+            ):
+                raise BindingReplacementConflict("only the active owner may restore a running session")
         tenant_id = str(binding["tenant_id"])
         profile_version = str(binding["profile_version"])
         runtime = await self._runtime(tenant_id=tenant_id, profile_version=profile_version)
@@ -227,7 +257,10 @@ class RuntimeCoordinator:
         )
         await self._gateway.resume_session(session_id)
         if str(binding.get("runtime_id")) != runtime.runtime_id:
-            await self._bindings.update_runtime(str(binding["binding_id"]), runtime_id=runtime.runtime_id)
+            await self._bindings.update_runtime(
+                str(binding["binding_id"]), runtime_id=runtime.runtime_id,
+                **({"binding": binding} if clustered else {}),
+            )
             binding = {**binding, "runtime_id": runtime.runtime_id}
         return binding
 

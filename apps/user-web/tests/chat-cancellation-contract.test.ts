@@ -45,11 +45,12 @@ test('stream readiness waits for authoritative response headers', async () => {
 
     resolveFetch(new Response('', {
       status: 200,
-      headers: { 'X-Session-Id': 'conversation-a', 'X-Message-Id': 'message-a' },
+      headers: { 'X-Session-Id': 'conversation-a', 'X-Message-Id': 'message-a', 'X-Turn-Epoch': '12' },
     }))
     await handle.ready
     assert.equal(handle.sessionId, 'conversation-a')
     assert.equal(handle.messageId, 'message-a')
+    assert.equal(handle.turnEpoch, 12)
     await handle.done
   } finally {
     globalThis.fetch = originalFetch
@@ -136,6 +137,46 @@ function makePane() {
   }
   return { pane, handle, wasAborted: () => aborted }
 }
+
+test('cluster stop targets the current turn and waits for its actual terminal', async () => {
+  const originalFetch = globalThis.fetch
+  let body: unknown
+  globalThis.fetch = (async (_url, init) => {
+    body = JSON.parse(String(init?.body))
+    return Response.json({ code: 0, data: { status: 'stopping', message_id: 'message-a', epoch: 3 } })
+  }) as typeof fetch
+  try {
+    const { pane, handle, wasAborted } = makePane()
+    pane.activeStream!.turnEpoch = 3
+    const running: boolean[] = []
+    assert.equal(await stopChatGeneration(pane, value => running.push(value)), true)
+    assert.deepEqual(body, { session_id: 'conversation-a', message_id: 'message-a', epoch: 3 })
+    assert.equal(pane.stopping, true)
+    assert.equal(pane.activeStream, handle)
+    assert.equal(wasAborted(), false)
+    assert.deepEqual(running, [])
+    assert.equal(await stopChatGeneration(pane, value => running.push(value)), false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('cluster stop cannot replace an already completed run', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async () => Response.json({
+    code: 0, data: { status: 'completed', message_id: 'message-a', epoch: 3 },
+  })) as typeof fetch
+  try {
+    const { pane, handle, wasAborted } = makePane()
+    pane.activeStream!.turnEpoch = 3
+    assert.equal(await stopChatGeneration(pane, () => assert.fail('stream owns completion')), false)
+    assert.equal(pane.stopping, false)
+    assert.equal(pane.activeStream, handle)
+    assert.equal(wasAborted(), false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
 
 test('acknowledged cancellation unlocks the pane and aborts its local stream', async () => {
   const originalFetch = globalThis.fetch

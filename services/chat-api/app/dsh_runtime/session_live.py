@@ -22,10 +22,11 @@ import binascii
 import hashlib
 import json
 import re
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Sequence
+
+from bson import ObjectId
 
 from app.core.config import get_settings
 from app.dsh_runtime.bindings.repository import KernelBindingRepository
@@ -34,7 +35,7 @@ from app.dsh_runtime.conversation.participants_repository import (
     SessionParticipantsRepository,
 )
 from app.dsh_runtime.events.repository import KernelEventRepository
-from app.dsh_runtime.session_access import SessionReadAuthorizer
+from app.dsh_runtime.session_access import SessionReadAuthorizer, SessionReadDeniedError
 
 # ---------------------------------------------------------------------------
 # Fixed protocol constants (plan Scope, "Fixed protocol and data rules")
@@ -78,25 +79,6 @@ REASON_CURSOR_GAP = "cursor_gap"
 REASON_REPLAY_OVERFLOW = "replay_overflow"
 
 HEARTBEAT_COMMENT = ": heartbeat\n\n"
-
-
-ClaimReconciler = Callable[[str], Awaitable[None]]
-
-
-def _process_claim_reconciler() -> ClaimReconciler | None:
-    """Resolve the started application's restart-recovery sweep, if any.
-
-    A long-lived process converges orphaned claims through the same
-    ``TurnTerminalRecovery`` the startup sweep uses; when no application has
-    been started (unit tests constructing the service directly) there is
-    nothing to reconcile and the poll proceeds unchanged.
-    """
-    from app.dsh_runtime.application import dsh_runtime_application
-
-    recovery = dsh_runtime_application.claim_recovery
-    if recovery is None:
-        return None
-    return recovery.reconcile_session_claims
 
 
 class InvalidLiveCursorError(ValueError):
@@ -657,15 +639,12 @@ class SessionLiveService:
         bindings: KernelBindingRepository,
         authorizer: SessionReadAuthorizer,
         heartbeat_seconds: float | None = None,
-        claim_reconciler: ClaimReconciler | None = None,
     ) -> None:
         self._conversations = conversations
         self._participants = participants
         self._events = events
         self._bindings = bindings
         self._authorizer = authorizer
-        self._claim_reconciler = claim_reconciler
-        self._claims_reconciled = False
         # In-process override for T1's own pytest; deployment configuration
         # reaches the interval through the env-backed Settings field read
         # via get_settings() (a bare constructor argument as the sole seam
@@ -678,38 +657,22 @@ class SessionLiveService:
             return float(self._heartbeat_seconds_override)
         return float(get_settings().SESSION_LIVE_HEARTBEAT_SECONDS)
 
-    async def reconcile_session_claims(self, session_id: str) -> None:
-        """Converge this session's orphaned durable claims before polling."""
-        reconciler = self._claim_reconciler or _process_claim_reconciler()
-        if reconciler is None:
-            return
-        await reconciler(session_id)
-
-    async def _converge_before_first_poll(self, session_id: str) -> None:
-        if self._claims_reconciled:
-            return
-        self._claims_reconciled = True
-        try:
-            await self.reconcile_session_claims(session_id)
-        except Exception:
-            # Best effort by design: a failed convergence mutates nothing
-            # and retries through the startup sweep or a later service
-            # instance; the live stream must never be blocked by recovery.
-            return
-
     # -- reads ---------------------------------------------------------------
 
     async def _read_state(
         self, session_id: str, tenant_id: str
     ) -> tuple[Mapping[str, Any], Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]:
         session = await self._conversations._sessions.find_one(
-            {"_id": __import__("bson").ObjectId(session_id), "main_id": tenant_id}
+            {"_id": ObjectId(session_id), "main_id": tenant_id},
+            {"updated_at": 1, "next_message_seq": 1, "active_run": 1},
         )
+        if session is None:
+            raise SessionReadDeniedError("session_not_found")
         participants = await self._participants.list(
             session_id, tenant_id=tenant_id
         )
-        messages = await self._conversations.list_messages(tenant_id, session_id)
-        return session, participants, messages
+        latest = await self._conversations.latest_for_live_digest(tenant_id, session_id)
+        return session, participants, [latest] if latest is not None else []
 
     # -- polling -------------------------------------------------------------
 
@@ -726,7 +689,8 @@ class SessionLiveService:
         lease = await self._authorizer.authorize_read(
             session_id, tenant_id=tenant_id, user_id=user_id
         )
-        await self._converge_before_first_poll(session_id)
+        # A subscriber is a reader even on its first poll. Only the execution
+        # owner can decide whether a process-local runtime is missing.
         session, participants, messages = await self._read_state(session_id, tenant_id)
         digest1 = revision_digest(
             session=session, messages=messages, participants=participants
@@ -744,6 +708,10 @@ class SessionLiveService:
             cursor = last_event_id if last_event_id else after
             try:
                 fields = parse_live_cursor(cursor or "", session_id=session_id)
+                if known_member_fingerprint is None and fields["revision"] != digest1:
+                    # External resume positions can be stale. The running poll
+                    # loop already compares membership and follows turn changes.
+                    raise InvalidLiveCursorError("revision")
                 if fields["last_message_seq"] > message_high_water:
                     raise InvalidLiveCursorError("last_message_seq")
             except InvalidLiveCursorError:
@@ -762,6 +730,21 @@ class SessionLiveService:
         active_run = session.get("active_run")
         run_entry = _active_run_entry(active_run)
         if kind == RESUME and resume_active_message_id is not None:
+            # A cursor encodes a position, not permission to read an arbitrary
+            # message in this tenant. Only the current run or its just-closed
+            # latest message can be resumed on this session.
+            expected = (
+                run_entry.get("message_id") if run_entry
+                else messages[-1].get("message_id") if messages else None
+            )
+            if resume_active_message_id != expected:
+                return _thread_changed_result(
+                    session_id=session_id,
+                    revision=digest1,
+                    last_message_seq=message_high_water,
+                    fingerprint=current_fingerprint,
+                    reason=REASON_CURSOR_INVALID,
+                )
             tracked = resume_active_message_id
             position = resume_active_stream_seq
         else:
@@ -785,13 +768,14 @@ class SessionLiveService:
         # -- durable execution projections ---------------------------------------
         rows: list[dict[str, Any]] = []
         if tracked is not None:
-            fetched = await self._events.list_for_message(
+            rows = await self._events.list_for_message(
                 tracked,
                 tenant_id=tenant_id,
                 user_id=lease.user_id,
                 after_cursor=position,
+                conversation_id=session_id,
+                limit=FETCH_SENTINEL_ROWS,
             )
-            rows = fetched[:FETCH_SENTINEL_ROWS]
 
         # -- above-high-water probe: one bounded probe at S-1 --------------------
         if kind == RESUME and tracked is not None and not rows and position > 0:
@@ -800,8 +784,10 @@ class SessionLiveService:
                 tenant_id=tenant_id,
                 user_id=lease.user_id,
                 after_cursor=position - 1,
+                conversation_id=session_id,
+                limit=1,
             )
-            if not probe[:1]:
+            if not probe:
                 return _thread_changed_result(
                     session_id=session_id,
                     revision=digest1,

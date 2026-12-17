@@ -20,6 +20,7 @@ class ToolGatewayClaims:
     scopes: frozenset[str]
     issued_at: int
     expires_at: int
+    turn_proofs: tuple[str, ...] = ()
 
 
 class ToolGatewayTokenService:
@@ -37,6 +38,7 @@ class ToolGatewayTokenService:
         profile_version: str,
         tool_names: list[str],
         scopes: list[str],
+        turn_proofs: tuple[str, ...] = (),
     ) -> str:
         now = int(time.time())
         payload = {
@@ -50,6 +52,8 @@ class ToolGatewayTokenService:
             "exp": now + self._ttl,
             "jti": secrets.token_hex(8),
         }
+        if turn_proofs:
+            payload["turn_proofs"] = turn_proofs
         encoded = self._encode(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
         signature = self._encode(hmac.new(self._key, encoded.encode(), hashlib.sha256).digest())
         return f"{encoded}.{signature}"
@@ -71,6 +75,7 @@ class ToolGatewayTokenService:
                 scopes=frozenset(str(item) for item in payload.get("scopes", [])),
                 issued_at=int(payload["iat"]),
                 expires_at=int(payload["exp"]),
+                turn_proofs=tuple(payload.get("turn_proofs", ())),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError("Tool Gateway token is invalid or expired") from exc

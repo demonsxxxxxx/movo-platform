@@ -10,6 +10,7 @@ from typing import Any
 from bson import ObjectId
 
 from app.core.db import get_db
+from app.dsh_runtime.node_identity import MULTI_NODE
 from app.core.tenant import add_main_scope
 from app.dsh_runtime.application import dsh_runtime_application
 from app.dsh_runtime.chat_service import DshChatService, PreparedTurn
@@ -51,7 +52,17 @@ class ScheduledDshExecution:
             selected_skill_id=selected,
         )
         chat = self._chat_provider()
+        identity = {}
+        if MULTI_NODE:
+            # Mongo enforces a single run per job and trigger time. Do not use the
+            # dispatch worker ID, which changes on handoff and restart.
+            import hashlib
+
+            occurrence = str(run.get("scheduled_for") or run["run_id"])
+            key = hashlib.sha256(f"{job['_id']}:{occurrence}".encode()).hexdigest()
+            identity = {"user_message_id": "schedule-" + key}
         turn = await chat.prepare_turn(
+            **identity,
             tenant_id=tenant_id,
             user_id=user_id,
             conversation_id=conversation_id,
@@ -78,6 +89,10 @@ class ScheduledDshExecution:
             selected_skill_id=selection.selected_skill_id,
             selected_command_id=selection.selected_command_id,
         )
+        if MULTI_NODE and turn.replay:
+            # The caller may be a replacement scheduler. It does not own a
+            # local runner and must not convert wait_turn("unknown") to failed.
+            return turn
         await self._mark_started(
             job=job,
             run=run,

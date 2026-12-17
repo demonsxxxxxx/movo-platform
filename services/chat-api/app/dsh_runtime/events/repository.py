@@ -52,7 +52,10 @@ class KernelEventRepository:
     PROJECTIONS = "kernel_event_projections"
     MESSAGES = "chat_messages"
 
-    def __init__(self, db: Any, projector: KernelEventProjector | None = None) -> None:
+    def __init__(
+        self, db: Any, projector: KernelEventProjector | None = None, *, bindings: Any = None,
+    ) -> None:
+        self._leases = bindings if getattr(bindings, "clustered", False) is True else None
         self._inbox = db[self.INBOX]
         self._projections = db[self.PROJECTIONS]
         self._messages = db[self.MESSAGES]
@@ -76,6 +79,11 @@ class KernelEventRepository:
         await self._projections.create_index(
             [("tenant_id", 1), ("message_id", 1), ("stream_seq", 1)],
             name="durable_projection_message_stream",
+        )
+
+        await self._projections.create_index(
+            [("tenant_id", 1), ("message_id", 1), ("type", 1), ("stream_seq", -1)],
+            name="durable_projection_terminal",
         )
 
     async def latest_native_cursor(self, session_id: str) -> int:
@@ -151,6 +159,29 @@ class KernelEventRepository:
     ) -> None:
         if not writes:
             return
+        ref = None
+        if self._leases is not None:
+            terminal = next((
+                row["type"].removeprefix("run.")
+                for write in writes if (row := write.projected)
+                and row.get("type") in {"run.completed", "run.failed", "run.cancelled"}
+            ), None)
+            ref = await self._leases.accept_publication(tenant_id, message_id, {
+                "kind": "batch", "rows": [
+                    {"event": w.event.model_dump(mode="json"), "projected": w.projected} for w in writes
+                ],
+            }, terminal)
+        await self._materialize_batch(
+            writes, tenant_id=tenant_id, user_id=user_id, conversation_id=conversation_id,
+            message_id=message_id,
+        )
+        if ref:
+            await self._leases.finish_publication(tenant_id, message_id, ref)
+
+    async def _materialize_batch(
+        self, writes: list[KernelEventWrite], *, tenant_id: str, user_id: str,
+        conversation_id: str, message_id: str,
+    ) -> None:
         now = datetime.utcnow()
         ordinals = await self._reserve_for(writes, message_id=message_id)
         ordinal_index = 0
@@ -225,6 +256,55 @@ class KernelEventRepository:
 
         if not rows:
             return
+        ref = None
+        if self._leases is not None:
+            terminal = next((
+                row["type"].removeprefix("run.") for row in rows
+                if row.get("type") in {"run.completed", "run.failed", "run.cancelled"}
+            ), None)
+            ref = await self._leases.accept_publication(
+                tenant_id, message_id, {"kind": "side", "rows": rows}, terminal,
+            )
+        await self._materialize_projections(
+            rows, tenant_id=tenant_id, user_id=user_id, conversation_id=conversation_id,
+            message_id=message_id, kernel_session_id=kernel_session_id,
+        )
+        if ref:
+            await self._leases.finish_publication(tenant_id, message_id, ref)
+
+    async def replay_pending(self, binding: dict) -> None:
+        """Finish only batches the original owner already committed on the binding."""
+        active = binding["active_turn"]
+        if self._leases is None or active["claim_state"] != "reconciling":
+            raise RuntimeError("publication replay requires reconciliation ownership")
+        scope = {
+            "tenant_id": binding["tenant_id"], "user_id": binding["user_id"],
+            "conversation_id": binding["conversation_id"], "message_id": active["message_id"],
+        }
+        for ref, batch in (active.get("pending") or {}).items():
+            if not await self._leases.owns_turn(binding):
+                raise RuntimeError("publication replay lost its lease")
+            if batch["kind"] == "batch":
+                writes = [
+                    KernelEventWrite(
+                        event=KernelEventEnvelope.model_validate(row["event"]),
+                        projected=row["projected"],
+                    )
+                    for row in batch["rows"]
+                ]
+                await self._materialize_batch(writes, **scope)
+            elif batch["kind"] == "side":
+                await self._materialize_projections(
+                    batch["rows"], kernel_session_id=binding["kernel_session_id"], **scope,
+                )
+            else:
+                raise ValueError("unknown committed event batch")
+            await self._leases.finish_publication(scope["tenant_id"], scope["message_id"], ref)
+
+    async def _materialize_projections(
+        self, rows: list[dict[str, Any]], *, tenant_id: str, user_id: str,
+        conversation_id: str, message_id: str, kernel_session_id: str,
+    ) -> None:
         now = datetime.utcnow()
         ordinals = await self.reserve_stream_ordinals(
             message_id=message_id, span=max(1, len(rows))
@@ -270,30 +350,35 @@ class KernelEventRepository:
             message_id=message_id, span=max(1, len(writes))
         )
 
+    async def latest_for_message(
+        self, message_id: str, *, tenant_id: str, terminal_only: bool = False,
+    ) -> dict[str, Any] | None:
+        query: dict[str, Any] = {"message_id": message_id, "tenant_id": tenant_id}
+        if terminal_only:
+            query["type"] = {"$in": ["run.completed", "run.failed", "run.cancelled"]}
+        return await self._projections.find_one(
+            query, {"_id": 0, "tenant_id": 0, "user_id": 0, "conversation_id": 0, "message_id": 0, "kernel_session_id": 0, "created_at": 0}, sort=[("stream_seq", -1)]
+        )
+
     async def list_for_message(
-        self,
-        message_id: str,
-        *,
-        tenant_id: str,
-        user_id: str,
-        after_cursor: int = 0,
+        self, message_id: str, *, tenant_id: str, user_id: str,
+        after_cursor: int = 0, conversation_id: str | None = None, limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        # Conversation-scoped: events are attributed to the run's author at
-        # write time, but every member of the conversation may read them
-        # (session-sharing plan todo 7). user_id stays in the signature for
-        # call-shape compatibility with the runtime callers (turn_recovery).
-        result: list[dict[str, Any]] = []
-        cursor = self._projections.find(
-            {
-                "message_id": message_id,
-                "tenant_id": tenant_id,
-                "stream_seq": {"$gt": max(0, int(after_cursor))},
-            },
-            {"_id": 0, "tenant_id": 0, "user_id": 0, "conversation_id": 0, "message_id": 0, "kernel_session_id": 0, "created_at": 0},
-        ).sort("stream_seq", 1)
-        async for row in cursor:
-            result.append(row)
-        return result
+        query: dict[str, Any] = {
+            "message_id": message_id,
+            "tenant_id": tenant_id,
+            "stream_seq": {"$gt": max(0, int(after_cursor))},
+        }
+        if conversation_id is not None:
+            # Caller verifies globally unique message ID against the session.
+            # Legacy projections lack the conversation_id field.
+            query["conversation_id"] = {"$in": [conversation_id, None]}
+        cursor = self._projections.find(query, {"_id": 0, "tenant_id": 0, "user_id": 0, "conversation_id": 0, "message_id": 0, "kernel_session_id": 0, "created_at": 0}).sort("stream_seq", 1)
+        if limit is not None:
+            if limit <= 0:
+                raise ValueError("event limit must be positive")
+            cursor = cursor.limit(limit)
+        return [row async for row in cursor]
 
     async def all_for_message(self, message_id: str, *, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
         return await self.list_for_message(message_id, tenant_id=tenant_id, user_id=user_id, after_cursor=0)

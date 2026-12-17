@@ -253,12 +253,16 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed
         } catch { payload = null }
       }
-      if (name === null || payload === null) { malformed(raw); return 'continue' }
+      if (name === null || payload === null || payload.session_id !== options.sessionId) {
+        malformed(raw)
+        return 'continue'
+      }
       switch (name) {
         case 'turn.started': {
           if (id === null) break
           const fields = pickStrings(payload, ['session_id', 'revision', 'run_id', 'message_id', 'initiator_user_id', 'status'])
           if (!fields) break
+          afterCursor = null
           lastEventId = id
           sawProgress = true
           options.onTurnStarted?.(fields)
@@ -267,7 +271,8 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
         case 'execution': {
           const fields = pickStrings(payload, ['session_id', 'message_id', 'event_id'])
           const streamSeq = payload.stream_seq
-          if (id === null || !fields || typeof streamSeq !== 'number' || !isExecutionEventV3(payload.event)) break
+          if (id === null || !fields || !Number.isSafeInteger(streamSeq) || streamSeq < 1 || !isExecutionEventV3(payload.event)) break
+          afterCursor = null
           lastEventId = id
           sawProgress = true
           options.onExecution?.({ session_id: fields.session_id, message_id: fields.message_id, event_id: fields.event_id, stream_seq: streamSeq, event: payload.event })
@@ -277,6 +282,7 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
           if (id === null) break
           const fields = pickStrings(payload, ['session_id', 'message_id', 'run_id', 'status', 'revision'])
           if (!fields) break
+          afterCursor = null
           lastEventId = id
           sawProgress = true
           options.onTurnCompleted?.(fields)
@@ -366,7 +372,12 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
         } catch {
           controller = null
           if (stopped) break
+          if (reopenRequested) continue
           await waitBeforeRetry()
+          continue
+        }
+        if (ctrl.signal.aborted) {
+          await response.body?.cancel().catch(() => undefined)
           continue
         }
         notifyAuthExpiredFromResponse(response, Boolean(options.authToken))
@@ -385,8 +396,14 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
           await waitBeforeRetry()
           continue
         }
-        afterCursor = null
-        const outcome = await readFrames(response.body)
+        // A host can disappear after HTTP headers. Keep ?after until a
+        // complete data frame has supplied a replacement Last-Event-ID.
+        let outcome: 'eof' | 'control' | 'revoked'
+        try {
+          outcome = await readFrames(response.body)
+        } catch {
+          outcome = 'eof'
+        }
         controller = null
         if (sawProgress) {
           failureStreak = 0
@@ -397,7 +414,7 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
           settleDone()
           break
         }
-        if (outcome === 'control') break
+        if (outcome === 'control' && !reopenRequested) break
         if (stopped) break
         if (reopenRequested) continue
         await waitBeforeRetry()

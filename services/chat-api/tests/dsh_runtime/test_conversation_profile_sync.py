@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -255,6 +256,7 @@ def test_missing_binding_replacement_does_not_seed_from_lost_session() -> None:
 
     class RecordingCoordinator(RuntimeCoordinator):
         def __init__(self) -> None:
+            self._bindings = SimpleNamespace(clustered=False)
             self.calls = []
 
         async def create_binding(self, **kwargs):

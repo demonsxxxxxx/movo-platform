@@ -109,7 +109,14 @@ class DurableKernelEventWriter:
                         deadline = None
                     continue
                 if isinstance(item, _FlushBarrier):
-                    await self._persist(batch)
+                    try:
+                        await self._persist(batch)
+                    except BaseException as exc:
+                        # The active barrier is no longer in the queue. Reject
+                        # its waiter too when the batch loses its write lease.
+                        if not item.future.done():
+                            item.future.set_exception(exc)
+                        raise
                     batch = []
                     deadline = None
                     if not item.future.done():
@@ -139,7 +146,10 @@ class DurableKernelEventWriter:
         cursor = max(write.event.cursor for write in batch)
 
         async def advance_cursor() -> None:
-            await self._bindings.advance_cursor(self._binding_id, cursor)
+            await self._bindings.advance_cursor(
+                self._binding_id, cursor,
+                **({"message_id": self._message_id} if getattr(self._bindings, "clustered", False) is True else {}),
+            )
 
         await retry_persistence(
             advance_cursor,

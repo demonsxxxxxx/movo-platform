@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import uuid
 from pathlib import Path
 from typing import Any
 
-import httpx
 from bson import ObjectId
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.dsh_runtime.conversation.participants_repository import SessionParticipantsRepository
 from app.dsh_runtime.turn_cancellation import member_conversation
+from app.services.preview_callbacks import preview_id, send_preview, settle_preview
 from app.utils.object_storage import ObjectStorageClient
 
 OFFICE_SUFFIXES = {".doc", ".docx", ".xls", ".xlsx", ".xlsm", ".ppt", ".pptx"}
@@ -89,11 +89,6 @@ def preview_kind(filename: str, object_path: str) -> str:
     return "unsupported"
 
 
-def preview_id(tenant_id: str, object_path: str) -> str:
-    value = f"{tenant_id}\0{object_path}".encode("utf-8")
-    return hashlib.sha256(value).hexdigest()
-
-
 async def get_or_start_preview(*, tenant_id: str, session_id: str, object_path: str, filename: str, retry: bool = False) -> dict[str, Any]:
     kind = preview_kind(filename, object_path)
     if kind != "office":
@@ -101,6 +96,8 @@ async def get_or_start_preview(*, tenant_id: str, session_id: str, object_path: 
     db = get_db()
     identifier = preview_id(tenant_id, object_path)
     existing = await db.chat_file_previews.find_one({"_id": identifier})
+    if existing and existing.get("dispatch_pending") and existing.get("status") == "queued":
+        return await send_preview(db.chat_file_previews, identifier, existing, get_settings())
     if existing and (existing.get("status") in {"queued", "ready"} or not retry):
         return {"kind": kind, "status": existing.get("status", "failed"), "error": existing.get("error", "")}
 
@@ -124,52 +121,34 @@ async def get_or_start_preview(*, tenant_id: str, session_id: str, object_path: 
     source_file = root / source_key
     source_file.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(source_file.write_bytes, source)
-    callback_url = f"{settings.BACKEND_INTERNAL_BASE_URL.rstrip('/')}/api/chat/file-previews/{identifier}/callback"
-    callback_url = f"{callback_url}?attempt={attempt}"
-    payload = {
-        "documentId": identifier, "mainId": tenant_id,
-        "source": {"storageType": "local", "storageKey": source_key, "filename": f"source{suffix}"},
-        "target": {"storageType": "local", "storageKey": target_key, "filename": "preview.pdf", "mimeType": "application/pdf"},
-        "callback": {"url": callback_url, "token": settings.MOVO_DOC_PROCESSING_CALLBACK_TOKEN},
-    }
-    await db.chat_file_previews.update_one(
-        {"_id": identifier},
-        {"$set": {"tenant_id": tenant_id, "session_id": session_id, "object_path": object_path,
-                  "status": "queued", "source_key": source_key, "preview_key": target_key, "error": "", "job_id": "", "attempt": attempt}},
-        upsert=True,
-    )
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.post(
-                f"{settings.DOCUMENT_PROCESSING_BASE_URL.rstrip('/')}/api/jobs/preview-convert",
-                json=payload, headers={"Authorization": f"Bearer {settings.DOCUMENT_PROCESSING_SERVICE_TOKEN}"},
-            )
-            response.raise_for_status()
-            job_id = str(response.json().get("jobId") or "")
-            if not job_id:
-                raise ValueError("Conversion job ID missing")
-        await db.chat_file_previews.update_one(
-            {"_id": identifier, "attempt": attempt, "job_id": ""}, {"$set": {"job_id": job_id}},
+    # T24/T25. Reserve before dispatch. A concurrent opener must use the winning attempt.
+    row = {"tenant_id": tenant_id, "session_id": session_id, "object_path": object_path,
+           "status": "queued", "source_key": source_key, "preview_key": target_key,
+           "error": "", "job_id": f"preview_{attempt}", "attempt": attempt, "dispatch_pending": True}
+    if existing:
+        claimed = await db.chat_file_previews.update_one(
+            {"_id": identifier, "attempt": existing.get("attempt"), "status": "failed"},
+            {"$set": row},
         )
-    except (httpx.HTTPError, ValueError) as exc:
-        await db.chat_file_previews.update_one({"_id": identifier}, {"$set": {"status": "failed", "error": str(exc)[:500]}})
+        won = bool(claimed.matched_count)
+    else:
+        try:
+            await db.chat_file_previews.insert_one({"_id": identifier, **row})
+            won = True
+        except DuplicateKeyError:
+            won = False
+    if not won:
         await asyncio.to_thread(source_file.unlink, missing_ok=True)
-        return {"kind": kind, "status": "failed", "error": "Preview conversion could not start"}
-    return {"kind": kind, "status": "queued"}
+        latest = await db.chat_file_previews.find_one({"_id": identifier}) or {}
+        return {"kind": kind, "status": latest.get("status", "queued"), "error": latest.get("error", "")}
+    return await send_preview(db.chat_file_previews, identifier, row, settings)
 
 
 async def accept_callback(identifier: str, attempt: str, token: str, payload: dict[str, Any]) -> None:
     expected = get_settings().MOVO_DOC_PROCESSING_CALLBACK_TOKEN
     if not expected or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=403, detail="Invalid callback token")
-    db = get_db()
-    record = await db.chat_file_previews.find_one({"_id": identifier})
-    if not record or record.get("attempt") != attempt or (record.get("job_id") and record.get("job_id") != payload.get("jobId")):
-        raise HTTPException(status_code=404, detail="Preview job not found")
-    succeeded = payload.get("status") == "succeeded" and payload.get("previewKey") == record.get("preview_key")
-    await db.chat_file_previews.update_one(
-        {"_id": identifier, "attempt": attempt},
-        {"$set": {"job_id": payload.get("jobId"), "status": "ready" if succeeded else "failed", "error": "" if succeeded else str(payload.get("error") or "Conversion failed")[:500]}},
+    await settle_preview(
+        get_db().chat_file_previews, identifier, attempt, payload,
+        root=Path(get_settings().KNOWLEDGE_LOCAL_STORAGE_DIR),
     )
-    source_file = Path(get_settings().KNOWLEDGE_LOCAL_STORAGE_DIR).expanduser().resolve() / str(record["source_key"])
-    await asyncio.to_thread(source_file.unlink, missing_ok=True)

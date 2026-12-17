@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import uuid4
@@ -244,7 +245,9 @@ class DshAgentKernelGateway(AgentKernelContract):
         )
         return self._session_handle(session_id, response)
 
-    async def send(self, request: SendRequest) -> str:
+    async def send(
+        self, request: SendRequest, *, before_dispatch: Callable[[], Awaitable[bool]] | None = None,
+    ) -> str:
         binding = self._binding(request.session_id)
         await self._refresh_model_credential(binding.runtime_id)
         temporal_context = request.temporal_context or build_temporal_context("UTC")
@@ -253,6 +256,10 @@ class DshAgentKernelGateway(AgentKernelContract):
             and str(request.content[0].data.get("text") or "").strip() == "/compact"
         )
         operation = "compact" if native_compact else "send"
+        # Credential refresh may wait on another session's runtime lock.
+        # Revalidate the exact turn after that wait and before the Host POST.
+        if before_dispatch is not None and not await before_dispatch():
+            raise asyncio.CancelledError
         response = await self._transport.request(
             "POST",
             f"/v1/runtimes/{binding.runtime_id}/sessions/{request.session_id}/{operation}",
@@ -270,10 +277,13 @@ class DshAgentKernelGateway(AgentKernelContract):
         return self._required_text(response, "messageId")
 
     async def execute_plugin_command(
-        self, session_id: str, selected_id: str, line: str,
+        self, session_id: str, selected_id: str, line: str, *,
+        before_dispatch: Callable[[], Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         binding = self._binding(session_id)
         await self._refresh_model_credential(binding.runtime_id)
+        if before_dispatch is not None and not await before_dispatch():
+            raise asyncio.CancelledError
         return await self._transport.request(
             "POST",
             f"/v1/runtimes/{binding.runtime_id}/sessions/{session_id}/plugin-command",
