@@ -565,6 +565,9 @@ function createSessionApi(): SessionApi {
   }
   const adapter = async (config: { url?: string }) => {
     const url = String(config.url || '')
+    if (url.endsWith('/quota/me')) {
+      return { status: 200, config, data: { code: 0, data: { remainingPoints: 100 } } }
+    }
     const sessionId = decodeURIComponent(url.split('/sessions/')[1]?.split('?')[0] || '')
     gets.push(sessionId)
     if (api.failAfterGets !== null && gets.length > api.failAfterGets) throw new Error('session unreadable')
@@ -603,12 +606,12 @@ const storeAdapter = async (config: { url?: string }): Promise<unknown> => {
   return await activeApi.adapter(config)
 }
 
-async function loadStore(api: SessionApi) {
+async function loadStore(api: SessionApi, callbacks = {}, scope?: import('vue').EffectScope) {
   activeApi = api
   const axios = (await import('axios')).default
   ;(axios.defaults as any).adapter = storeAdapter
   const { useChatRuntimeStore } = await import('../src/composables/useChatRuntimeStore')
-  return useChatRuntimeStore({})
+  return scope ? scope.run(() => useChatRuntimeStore(callbacks))! : useChatRuntimeStore(callbacks)
 }
 
 async function until(predicate: () => boolean, label: string, tries = 400): Promise<void> {
@@ -897,4 +900,183 @@ test('late foreground reads cannot replace a newer pane, draft or signed-out sta
     assert.ok(!runtime.panes.value.some(pane => pane.sessionId === id))
   }
   runtime.reset()
+})
+
+function visibilityHarness() {
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page })
+  return {
+    change(state: 'visible' | 'hidden') {
+      page.visibilityState = state
+      page.dispatchEvent(new Event('visibilitychange'))
+    },
+    restore() {
+      if (previous) Object.defineProperty(globalThis, 'document', previous)
+      else Reflect.deleteProperty(globalThis, 'document')
+    },
+  }
+}
+
+test('background releases only the read stream, resumes once and catches up turns completed while hidden', async () => {
+  const live = liveHub()
+  globalThis.fetch = live.impl
+  const api = createSessionApi()
+  const { effectScope } = await import('vue')
+  const scope = effectScope()
+  const page = visibilityHarness()
+  const runtime = await loadStore(api, {}, scope)
+  runtime.reset()
+  try {
+    const pane = await runtime.selectSession('one', 'viewer', 'tenant', 'token')
+    live.calls[0].push(frame('turn.completed', {
+      session_id: 'one', message_id: 'm1', run_id: 'r1', status: 'completed', revision: 'rev',
+    }, 'delivered-1'))
+    await until(() => pane.liveStream?.cursor() === 'delivered-1', 'delivered event')
+    page.change('hidden')
+    assert.equal(live.calls[0].signal?.aborted, true)
+    assert.equal(pane.liveStream, null)
+    api.detailBySession.set('one', { messages: [{ message_id: 'm2', role: 'assistant', content: 'while hidden' }] })
+    page.change('visible')
+    page.change('visible')
+    await until(() => pane.messages.some(row => row.content === 'while hidden'), 'missed answer')
+    assert.equal(live.calls.length, 2)
+    assert.equal(live.calls[1].headers['Last-Event-ID'], 'delivered-1')
+    assert.equal(live.calls[1].url.includes('after='), false)
+    page.change('hidden')
+    await runtime.selectSession('two', 'viewer', 'tenant', 'token')
+    assert.equal(live.calls.length, 2, 'a hidden tab never starts a new subscription')
+    page.change('visible')
+    assert.equal(live.calls.length, 3)
+    assert.ok(live.calls[2].url.endsWith('/sessions/two/live'))
+    assert.equal(live.calls[2].headers['Last-Event-ID'], undefined)
+    runtime.markAccessLost(runtime.activeChatKey.value, 'participant_removed')
+    page.change('hidden')
+    page.change('visible')
+    assert.equal(live.calls.length, 3, 'no resume after revocation')
+    await runtime.selectSession('three', 'viewer', 'tenant', 'token')
+    scope.stop()
+    assert.equal(live.calls[3].signal?.aborted, true)
+    page.change('visible')
+    assert.equal(live.calls.length, 4, 'disposed views stay detached')
+  } finally {
+    scope.stop()
+    runtime.reset()
+    page.restore()
+  }
+})
+
+test('a restored turn needs an idle detail before clearing the lock, not just a terminal replay', async () => {
+  const api = createSessionApi()
+  const finished: string[] = []
+  const runtime = await loadStore(api, {
+    onTurnFinished: (_sessionId: string, messageId: string) => finished.push(messageId),
+  })
+  runtime.reset()
+  const live = liveHub()
+  try {
+    for (const id of ['idle', 'suspended', 'running']) {
+      const active = { message_id: id, status: 'running', source: 'dsh', initiator_user_id: 'viewer' }
+      api.detailBySession.set(id, { active_run: active, messages: [{ role: 'assistant', message_id: id, content: '' }] })
+      const replay = Promise.withResolvers<Response>()
+      globalThis.fetch = (url, init) => String(url).includes('/events?') ? replay.promise : live.impl(url, init)
+      const pane = await runtime.selectSession(id, 'viewer', 'tenant', 'token')
+      assert.equal(pane.running, true)
+      api.detailBySession.set(id, { active_run: id === 'idle' ? null : { ...active, status: id } })
+      replay.resolve(Response.json({ data: { status: 'completed', live: false, events: [] } }))
+      await until(() => !pane.running, 'turn replay completed')
+      await settleTicks()
+      assert.equal(api.gets.filter(key => key === id).length, 2)
+    }
+    assert.deepEqual(finished, ['idle'])
+  } finally {
+    runtime.reset()
+  }
+})
+
+test('a background POST finishes once, releases only its own sidebar lock before the history GET and rejects late running polls', async () => {
+  const live = liveHub()
+  let post: ReadableStreamDefaultController<Uint8Array> | undefined
+  let postSignal: AbortSignal | null | undefined
+  let sends = 0
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/chat/completions')) return live.impl(url, init)
+    sends++
+    postSignal = init?.signal
+    return new Response(new ReadableStream({ start(controller) { post = controller } }), {
+      headers: { 'X-Session-Id': 'chat', 'X-Message-Id': 'answer' },
+    })
+  }
+  const api = createSessionApi()
+  const page = visibilityHarness()
+  const { effectScope, ref } = await import('vue')
+  const scope = effectScope()
+  const runtime = await loadStore(api, {
+    onTurnFinished: (sessionId: string, messageId: string) => directory.finishChatTurn(sessionId, messageId),
+  }, scope)
+  runtime.reset()
+  const { useSessionDirectory } = await import('../src/composables/useSessionDirectory')
+  const run = { message_id: 'answer', run_id: 'r', initiator_user_id: 'viewer', status: 'running', source: 'dsh' }
+  const row = { id: 'chat', active_run: run }
+  const sessions = ref([{ ...row }])
+  const sharedSessions = ref([{ ...row }])
+  const directory = useSessionDirectory({
+    sessions, sharedSessions, authToken: ref('token'), pageSize: 10,
+    sessionsHasMore: ref(false), sharedSessionsHasMore: ref(false),
+    getUserId: () => 'viewer', getMainId: () => 'tenant',
+    sessionIsRunningLocally: runtime.sessionIsRunning, syncActiveRuns: runtime.syncActiveRuns,
+  } as any)
+  const getDetail = api.adapter
+  const pending = Promise.withResolvers<void>()
+  api.adapter = async config => {
+    if (!config.url?.includes('/sessions?')) return getDetail(config)
+    await pending.promise
+    return { status: 200, config, data: { data: { items: [{ ...row }], has_more: false } } }
+  }
+  try {
+    const pane = await runtime.selectSession('chat', 'viewer', 'tenant', 'token')
+    const polls = Promise.all([directory.refreshSessionSummaries(), directory.refreshSharedSummaries()])
+    const sending = runtime.sendMessage(pane.key, {
+      text: 'hello', images: [], documents: [], knowledgeQaEnabled: false, authToken: 'token',
+      userId: 'viewer', mainId: 'tenant', locale: 'en', timezone: 'UTC',
+    })
+    await until(() => !!post && !!pane.localPostMessageId, 'POST headers')
+    page.change('hidden')
+    assert.equal(live.calls[0].signal?.aborted, true)
+    assert.equal(postSignal?.aborted, false)
+    assert.equal(pane.running, true)
+    api.holdNextGet('chat')
+    post!.enqueue(encode(JSON.stringify({ v: 3, event_id: 'end', type: 'run.completed', payload: {} }) + '\n'))
+    post!.close()
+    await until(() => api.gets.length === 2, 'pending post-run detail')
+    assert.equal(directory.sessionIsRunning('chat'), false)
+    assert.equal(sharedSessions.value[0].active_run, null)
+    const newer = { ...run, message_id: 'next-turn' }
+    sharedSessions.value[0].active_run = newer
+    pending.resolve()
+    await polls
+    assert.equal(directory.sessionIsRunning('chat'), false, 'late owner poll must not re-lock input')
+    assert.deepEqual(sharedSessions.value[0].active_run, newer, 'late shared poll must preserve the newer turn')
+    api.releaseGet()
+    await sending
+    page.change('visible')
+    assert.equal(sends, 1)
+    for (const other of [
+      { ...run, message_id: 'newer' }, { ...run, source: 'scheduled' },
+      { ...run, initiator_user_id: 'other' }, { ...run, status: 'suspended' },
+    ]) {
+      sessions.value = [{ id: 'chat', active_run: other }]
+      directory.finishChatTurn('chat', 'answer')
+      assert.deepEqual(sessions.value[0].active_run, other)
+    }
+    sessions.value = [{ ...row, pending_approval_count: 1 }]
+    directory.finishChatTurn('chat', 'answer')
+    assert.deepEqual(sessions.value[0].active_run, run)
+  } finally {
+    pending.resolve()
+    api.releaseGet()
+    scope.stop()
+    runtime.reset()
+    page.restore()
+  }
 })

@@ -37,6 +37,21 @@ test('stopping an active response body settles without an unhandled abort or ret
   assert.deepEqual(delays, [])
 })
 
+test('a response arriving after a tab released its stream cannot deliver events or keep the body open', async () => {
+  const late = Promise.withResolvers<Response>()
+  let cancelled = false
+  let errors = 0
+  const handle = startSessionLiveStream({
+    sessionId: 'session', paneKey: 'pane', fetchImpl: () => late.promise,
+    onError: () => { errors++ },
+  })
+  handle.stop()
+  late.resolve(new Response(new ReadableStream({ cancel() { cancelled = true } }), { status: 404 }))
+  await tick()
+  assert.equal(cancelled, true)
+  assert.equal(errors, 0)
+})
+
 test('fresh reopening cancels the old reader and immediately uses the authoritative cursor', async () => {
   const stream = source()
   const delays: number[] = []

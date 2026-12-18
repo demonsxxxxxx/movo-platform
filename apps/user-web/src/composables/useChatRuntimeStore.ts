@@ -2,7 +2,7 @@ import { preserveTaskChanges } from './code/taskChangeHistory'
 import { desktopTurnBinding } from './code/desktopTurnBinding'
 import type { DshCodeSession } from '../platform/types'
 import type { KnowledgeReference } from '../api/knowledgeReferences'
-import { computed, markRaw, reactive, ref } from 'vue'
+import { computed, getCurrentScope, markRaw, onScopeDispose, reactive, ref } from 'vue'
 import { fetchOrgBilling } from '../api/auth'
 import { chatRuntimeMessages } from '../locales/chatRuntimeMessages'
 import { uploadChatDocument, uploadChatImage, type UploadedDocument, type UploadedImage } from '../api/chat'
@@ -133,6 +133,8 @@ export type ChatRuntimePane = {
   membersRevision: number
   /** T7: the single session live SSE stream bound to this pane while it is viewed. */
   liveStream: SessionLiveStreamHandle | null
+  /** Resume position retained only while this pane is hidden. */
+  pausedLiveCursor: string | null
   /** T7: bumped on every bind/teardown; stale stream callbacks compare it. */
   liveGeneration: number
   /** T7: authoritative identity used to mint snapshot refreshes after invalidations. */
@@ -188,6 +190,7 @@ type SendInput = {
 }
 
 type RuntimeCallbacks = {
+  onTurnFinished?: (sessionId: string, messageId: string) => void
   onSessionMissing?: (sessionId: string) => void
   onSessionResolved?: (sessionId: string, paneKey?: string) => void
   onSessionUpdated?: (sessionId: string) => void | Promise<void>
@@ -268,6 +271,7 @@ function createPane(input: { key?: string; sessionId: string | null; messages?: 
     accessLostReason: null,
     membersRevision: 0,
     liveStream: null,
+    pausedLiveCursor: null,
     liveGeneration: 0,
     liveAuth: null,
     liveRefreshSeq: 0,
@@ -394,9 +398,10 @@ function resolvePaneSession(pane: ChatRuntimePane, sessionId: string, callbacks:
   syncPaneLiveStream()
 }
 
-function stopPaneLiveStream(pane: ChatRuntimePane) {
+function stopPaneLiveStream(pane: ChatRuntimePane, pause = false) {
   pane.liveGeneration += 1
   const handle = pane.liveStream
+  pane.pausedLiveCursor = pause ? handle?.cursor() ?? null : null
   pane.liveStream = null
   handle?.stop()
   noteSessionLiveData(pane.key)
@@ -406,18 +411,21 @@ function paneLiveCallbackValid(pane: ChatRuntimePane, generation: number, sessio
   return findPaneByKey(pane.key) === pane && pane.liveGeneration === generation && pane.sessionId === sessionId
 }
 
-async function refreshPaneLiveState(pane: ChatRuntimePane, generation: number, sessionId: string, reopen: boolean) {
+async function refreshPaneLiveState(
+  pane: ChatRuntimePane, generation: number, sessionId: string,
+  reason: 'turn' | 'control' | 'resume', signal?: AbortSignal,
+) {
   const auth = pane.liveAuth
   if (!auth || !paneLiveCallbackValid(pane, generation, sessionId)) return
   const sequence = pane.liveRefreshSeq + 1
   pane.liveRefreshSeq = sequence
   let detail: SessionDetail
   try {
-    detail = await getSession(sessionId, auth.userId, auth.mainId, auth.authToken)
+    detail = await getSession(sessionId, auth.userId, auth.mainId, auth.authToken, signal)
   } catch {
     return
   }
-  if (!paneLiveCallbackValid(pane, generation, sessionId) || pane.liveRefreshSeq !== sequence) return
+  if (signal?.aborted || !paneLiveCallbackValid(pane, generation, sessionId) || pane.liveRefreshSeq !== sequence) return
   pane.headerDetail = sessionHeaderDetail(detail)
   if (detail.execution_location) pane.executionLocation = detail.execution_location
   if (detail.runtime_preset_id) pane.runtimePresetId = detail.runtime_preset_id
@@ -433,8 +441,9 @@ async function refreshPaneLiveState(pane: ChatRuntimePane, generation: number, s
   // T8: the snapshot may have materialized rows for early foreign frames;
   // apply them in stream order (event_id-deduped, rows are never created here).
   flushPendingForeignExecutions(pane)
+  if (reason === 'resume') return
   await refreshAfterRun(runtimeCallbacks, sessionId)
-  if (!reopen || !paneLiveCallbackValid(pane, generation, sessionId)) return
+  if (reason !== 'control' || !paneLiveCallbackValid(pane, generation, sessionId)) return
   // T6 contract: every control invalidation counts toward the three-frame cap,
   // even when the authoritative payload carries no cursor to reopen from.
   const delay = noteSessionLiveControlFrame(pane.key)
@@ -446,19 +455,27 @@ async function refreshPaneLiveState(pane: ChatRuntimePane, generation: number, s
   handle.openFreshStream(cursor)
 }
 
-async function reconcileFinishedMessage(pane: ChatRuntimePane, sessionId: string, attempt = 0): Promise<void> {
+function isFinishedChatStatus(status: string) {
+  return status === 'completed' || status === 'failed' || status === 'cancelled'
+}
+
+async function reconcileFinishedMessage(pane: ChatRuntimePane, sessionId: string, recoveredMessageId?: string, attempt = 0): Promise<void> {
   const auth = pane.liveAuth
-  if (!auth || pane.sessionId !== sessionId || findPaneByKey(pane.key) !== pane) return
+  if (!auth || pane.accessLost || pane.sessionId !== sessionId || findPaneByKey(pane.key) !== pane) return
   let detail: SessionDetail
   try {
     detail = await getSession(sessionId, auth.userId, auth.mainId, auth.authToken)
   } catch {
     if (attempt < 4 && pane.sessionId === sessionId && pane.liveAuth === auth) {
-      window.setTimeout(() => { void reconcileFinishedMessage(pane, sessionId, attempt + 1) }, 1000 * 2 ** attempt)
+      window.setTimeout(() => { void reconcileFinishedMessage(pane, sessionId, recoveredMessageId, attempt + 1) }, 1000 * 2 ** attempt)
     }
     return
   }
-  if (pane.sessionId !== sessionId || pane.liveAuth !== auth || findPaneByKey(pane.key) !== pane) return
+  if (pane.accessLost || pane.sessionId !== sessionId || pane.liveAuth !== auth || findPaneByKey(pane.key) !== pane) return
+  // A replay can see the terminal projection before the server clears active_run.
+  if (recoveredMessageId && detail.active_run === null && !detail.pending_approval_count) {
+    runtimeCallbacks.onTurnFinished?.(sessionId, recoveredMessageId)
+  }
   pane.messages = mergeAuthoritativeMessages(pane.messages, detail.messages || []).messages
   for (const message of pane.messages) {
     if (message.role === 'assistant') reconcileMessageExecutionSnapshot(message)
@@ -505,7 +522,7 @@ async function handlePaneLiveStreamError(
 }
 
 function startPaneLiveStream(pane: ChatRuntimePane) {
-  if (pane.liveStream) return
+  if (pane.liveStream || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
   if (!pane.sessionId || !pane.liveAuth || pane.accessLost) return
   if (pane.key !== state.activeKey) return
   const sessionId = pane.sessionId
@@ -514,8 +531,8 @@ function startPaneLiveStream(pane: ChatRuntimePane) {
   // T8: the transport settles after a terminal HTTP error, so at most one
   // onError fires per close; the flag guards even that single call.
   let errorSuspicionFired = false
-  const refresh = (reopen: boolean) => {
-    void refreshPaneLiveState(pane, generation, sessionId, reopen).catch(() => undefined)
+  const refresh = (reason: 'turn' | 'control') => {
+    void refreshPaneLiveState(pane, generation, sessionId, reason).catch(() => undefined)
   }
   const liveProgress = () => {
     if (!paneLiveCallbackValid(pane, generation, sessionId)) return false
@@ -526,15 +543,16 @@ function startPaneLiveStream(pane: ChatRuntimePane) {
     sessionId,
     paneKey: pane.key,
     authToken: pane.liveAuth.authToken,
-    onThreadChanged: () => { refresh(true) },
+    lastEventId: pane.pausedLiveCursor,
+    onThreadChanged: () => { refresh('control') },
     onMembersChanged: (paneKey) => {
       // members.changed is a CONTROL frame: it counts toward the cap (inside
       // the control-frame refresh) and must not reset the streak via liveProgress.
       if (!paneLiveCallbackValid(pane, generation, sessionId)) return
       notifyMembersChanged(paneKey)
-      refresh(true)
+      refresh('control')
     },
-    onTurnStarted: () => { if (liveProgress()) refresh(false) },
+    onTurnStarted: () => { if (liveProgress()) refresh('turn') },
     onExecution: (event) => { if (liveProgress()) consumeSessionExecution(pane, event) },
     onTurnCompleted: (event) => {
       if (!liveProgress()) return
@@ -542,9 +560,11 @@ function startPaneLiveStream(pane: ChatRuntimePane) {
         pane.foreignRun = null
         pane.foreignRunFinished = true
       }
-      refresh(false)
+      refresh('turn')
     },
-    onAccessLost: (paneKey, reason) => markAccessLost(paneKey, reason),
+    onAccessLost: (paneKey, reason) => {
+      if (paneLiveCallbackValid(pane, generation, sessionId)) markAccessLost(paneKey, reason)
+    },
     // T8: malformed frames count diagnostics only — no UI surface.
     onMalformedFrame: () => { pane.malformedFrameCount += 1 },
     onError: (error) => {
@@ -553,15 +573,43 @@ function startPaneLiveStream(pane: ChatRuntimePane) {
       void handlePaneLiveStreamError(pane, generation, sessionId, error.status).catch(() => undefined)
     },
   })
+  pane.pausedLiveCursor = null
   pane.liveStream = markRaw(handle)
 }
 
 function syncPaneLiveStream() {
   const active = activePane()
   for (const pane of state.panes) {
-    if (pane !== active && pane.liveStream) stopPaneLiveStream(pane)
+    if (pane !== active && (pane.liveStream || pane.pausedLiveCursor)) stopPaneLiveStream(pane)
   }
   if (active) startPaneLiveStream(active)
+}
+
+// Hidden tabs share the browser's HTTP/1.1 connection pool. Release only the
+// read subscription, never the POST or the durable turn recovery controller.
+function watchPageVisibility() {
+  let catchUp: AbortController | undefined
+  const onVisibilityChange = () => {
+    const pane = activePane()
+    if (document.visibilityState === 'hidden') {
+      catchUp?.abort()
+      if (pane?.liveStream) stopPaneLiveStream(pane, true)
+      return
+    }
+    if (!pane?.sessionId || pane.liveStream || pane.accessLost || !pane.liveAuth) return
+    startPaneLiveStream(pane)
+    // A whole turn can start and finish while hidden without leaving an active
+    // stream to replay. Merge its persisted rows, guarded by the new generation.
+    catchUp = new AbortController()
+    void refreshPaneLiveState(pane, pane.liveGeneration, pane.sessionId, 'resume', catchUp.signal)
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  onScopeDispose(() => {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    catchUp?.abort()
+    const pane = activePane()
+    if (pane) stopPaneLiveStream(pane)
+  })
 }
 
 /** T7: bump the pane's membersRevision on members.changed; never a fetch. */
@@ -806,18 +854,13 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
   pane.abortController = ctrl
   let activeHandle: ChatStreamHandle | null = null
   let backendEventCursor = 0
-  let backendTerminalReceived = false
+  let postTerminalReceived = false
+  let recoveredMessageId: string | undefined
 
   const applyAssistantEvent = (ev: ExecutionEventV3, options: { fromBackend?: boolean } = {}) => {
     const msg = pane.messages.find((item) => item._id === assistantMsg._id)
     if (!msg || !isExecutionEventV3(ev)) return
     if (options.fromBackend) msg._connectionLostAt = undefined
-    if (
-      options.fromBackend &&
-      (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled')
-    ) {
-      backendTerminalReceived = true
-    }
     const accepted = applyExecutionEventToMessage(pane, msg, ev)
     if (accepted && options.fromBackend) {
       const sequence = Number(ev.stream_seq_end || ev.stream_seq || 0)
@@ -851,7 +894,10 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
         for (const ev of recovered.events) applyAssistantEvent(ev, { fromBackend: true })
         after = recovered.next_cursor
         backendEventCursor = recovered.next_cursor
-        if (!recovered.live && recovered.status !== 'live') return true
+        if (!recovered.live && recovered.status !== 'live') {
+          if (isFinishedChatStatus(recovered.status)) recoveredMessageId = messageId
+          return true
+        }
       } catch {
         // The recovery endpoint can be unavailable during the same network outage.
       }
@@ -886,6 +932,9 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
         },
       },
       (ev) => {
+        if (isExecutionEventV3(ev) && (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled')) {
+          postTerminalReceived = true
+        }
         applyAssistantEvent(ev, { fromBackend: true })
       },
       {
@@ -913,7 +962,7 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     pane.activeStream = handle
     ctrl.signal.addEventListener('abort', () => handle.abort())
     await handle.done
-    if (!backendTerminalReceived && shouldReleaseToDurableRecovery({
+    if (!postTerminalReceived && shouldReleaseToDurableRecovery({
       accessLost: pane.accessLost,
       paneAlive: findPaneByKey(pane.key) === pane,
       aborted: ctrl.signal.aborted,
@@ -1002,7 +1051,13 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     assistantMsg.evidence_bundles = assistantMsg._execV3?.state.evidenceBundles || undefined
 
     const resolvedSessionId = assistantMsg._backendSid || pane.sessionId
-    if (resolvedSessionId) await reconcileFinishedMessage(pane, resolvedSessionId)
+    // Only the POST delivers its terminal event after finalization.
+    // /live may report turn.completed before finalization, and EOF isn't proof.
+    if (postTerminalReceived && resolvedSessionId && assistantMsg.message_id
+      && !assistantMsg._execV3?.state.intervention && !pane.accessLost && findPaneByKey(key) === pane) {
+      callbacks.onTurnFinished?.(resolvedSessionId, assistantMsg.message_id)
+    }
+    if (resolvedSessionId) await reconcileFinishedMessage(pane, resolvedSessionId, recoveredMessageId)
     await refreshAfterRun(callbacks, resolvedSessionId)
   }
 }
@@ -1015,6 +1070,7 @@ async function stopGeneration(key: string) {
 
 export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
   runtimeCallbacks = callbacks
+  if (typeof document !== 'undefined' && getCurrentScope()) watchPageVisibility()
   const panes = computed(() => state.panes)
   const activeChatKey = computed(() => state.activeKey)
   const activeChatPane = computed(() => activePane())
@@ -1092,11 +1148,12 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
       if (activate) setActivePane(concurrent)
       return concurrent
     }
-    const pane = createPane({
+    // Keep recovery on the same reactive pane identity as findPaneByKey().
+    const pane = reactive(createPane({
       key: `session_${detail.id}`,
       sessionId: detail.id,
       messages: detail.messages || [],
-    })
+    }))
     pane.headerDetail = sessionHeaderDetail(detail)
     pane.executionLocation = detail.execution_location || 'server'
     pane.runtimePresetId = detail.runtime_preset_id || 'askai-enterprise'
@@ -1128,6 +1185,7 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
         void (async () => {
           const store = restoredStore
           store.resumeLive()
+          let recoveredMessageId: string | undefined
           let cursor = Math.max(0, ...store.state.rawEvents.map((event) => Number(event.stream_seq_end || event.stream_seq || 0)))
           try {
             try {
@@ -1140,7 +1198,12 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
                   applyAssistantContentEvent(assistant, event)
                 }
                 cursor = recovered.next_cursor
-                if (!recovered.live && recovered.status !== 'live') break
+                if (!recovered.live && recovered.status !== 'live') {
+                  if (runInitiatorUserId === userId && isFinishedChatStatus(recovered.status)) {
+                    recoveredMessageId = detail.active_run!.message_id
+                  }
+                  break
+                }
                 await new Promise((resolve) => setTimeout(resolve, 2000))
               }
             } catch {
@@ -1151,7 +1214,7 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
             if (pane.abortController === controller) pane.abortController = null
             pane.activeAssistantMessageId = null
             setPaneRunning(pane, false)
-            if (pane.sessionId) await reconcileFinishedMessage(pane, pane.sessionId)
+            if (pane.sessionId) await reconcileFinishedMessage(pane, pane.sessionId, recoveredMessageId)
             await refreshAfterRun(callbacks, pane.sessionId)
           }
         })()
@@ -1167,7 +1230,7 @@ export function useChatRuntimeStore(callbacks: RuntimeCallbacks = {}) {
       const hadForeignRun = Boolean(pane.foreignRun || pane.foreignRunFinished)
       updateForeignRun(pane, summary.active_run, viewerUserId)
       if (hadForeignRun && !pane.foreignRun && pane.key === state.activeKey && pane.liveAuth) {
-        void refreshPaneLiveState(pane, pane.liveGeneration, summary.id, false).catch(() => undefined)
+        void refreshPaneLiveState(pane, pane.liveGeneration, summary.id, 'turn').catch(() => undefined)
       }
     }
   }

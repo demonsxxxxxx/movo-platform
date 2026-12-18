@@ -39,6 +39,42 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
     authToken, pageSize: sessionPageSize, getUserId, getMainId,
   } = options
 
+  // A list request can have read 'running' before the POST delivered its
+  // terminal event. Remember corrections only for those in-flight responses.
+  type FinishedTurn = { sessionId: string; messageId: string; viewer: string }
+  const pendingPages = new Set<FinishedTurn[]>()
+
+  function clearFinishedRun(rows: SessionSummary[], turn: FinishedTurn, current?: SessionSummary[]) {
+    const row = rows.find(item => item.id === turn.sessionId)
+    const run = row?.active_run
+    if (!row || !run || run.message_id !== turn.messageId || run.status !== 'running'
+      || run.source !== 'dsh' || run.initiator_user_id !== turn.viewer || row.pending_approval_count) return
+    // A newer turn or a suspension may already have replaced this stale row.
+    row.active_run = current?.find(item => item.id === turn.sessionId)?.active_run ?? null
+  }
+
+  function finishChatTurn(sessionId: string, messageId: string) {
+    const viewer = getUserId()
+    if (!viewer || !messageId) return
+    const turn = { sessionId, messageId, viewer }
+    clearFinishedRun(sessions.value, turn)
+    clearFinishedRun(sharedSessions.value, turn)
+    for (const page of pendingPages) page.push(turn)
+  }
+
+  async function readSessionPage(...args: Parameters<typeof listSessionsPaged>) {
+    const finished: FinishedTurn[] = []
+    pendingPages.add(finished)
+    try {
+      const page = await listSessionsPaged(...args)
+      const current = args[2]?.scope === 'shared' ? sharedSessions.value : sessions.value
+      for (const turn of finished) clearFinishedRun(page.items, turn, current)
+      return page
+    } finally {
+      pendingPages.delete(finished)
+    }
+  }
+
   function mergeSessionPages(existing: SessionSummary[], incoming: SessionSummary[]) {
     const merged = [...existing]
     const seen = new Set(existing.map((item) => item.id))
@@ -191,7 +227,7 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
       sessionsLoadingMore.value = true
     }
     try {
-      const page = await listSessionsPaged(userId, mainId, {
+      const page = await readSessionPage(userId, mainId, {
         limit: sessionPageSize,
         offset: reset ? 0 : sessions.value.length,
       }, token || null)
@@ -214,7 +250,7 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
     const mainId = getMainId()
     const token = authToken.value
     try {
-      const page = await listSessionsPaged(userId, mainId, {
+      const page = await readSessionPage(userId, mainId, {
         limit: Math.max(sessionPageSize, sessions.value.length), offset: 0,
       }, token || null)
       if (token !== authToken.value || userId !== getUserId() || mainId !== getMainId()) return
@@ -243,7 +279,7 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
       sharedSessionsLoadingMore.value = true
     }
     try {
-      const page = await listSessionsPaged(userId, mainId, {
+      const page = await readSessionPage(userId, mainId, {
         limit: sessionPageSize,
         offset: reset ? 0 : sharedSessions.value.length,
         scope: 'shared',
@@ -267,7 +303,7 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
     const mainId = getMainId()
     const token = authToken.value
     try {
-      const page = await listSessionsPaged(userId, mainId, {
+      const page = await readSessionPage(userId, mainId, {
         limit: Math.max(sessionPageSize, sharedSessions.value.length),
         offset: 0,
         scope: 'shared',
@@ -282,7 +318,7 @@ export function useSessionDirectory(options: SessionDirectoryOptions) {
   }
 
   return {
-    refreshFinishedSession,
+    finishChatTurn, refreshFinishedSession,
     sessionIsRunning, sessionScheduledIsRunning, sessionNeedsHumanAssistance,
     sessionIsUnread, displaySessionTitle, compactSessionTitle,
     startEditSessionTitle, cancelSessionTitleEdit, commitSessionTitleEdit,

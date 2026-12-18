@@ -199,6 +199,7 @@ const {
   supportsLocalCodeProjects,
 })
 const chatRuntime = useChatRuntimeStore({
+  onTurnFinished: (sessionId, messageId) => finishChatTurn(sessionId, messageId),
   onSessionResolved: (sessionId, paneKey) => {
     resolvePendingPaneGroup(sessionId, paneKey)
     if (!sessions.value.some((item) => item.id === sessionId)) {
@@ -237,7 +238,7 @@ const {
   sessionIsUnread, displaySessionTitle, compactSessionTitle,
   startEditSessionTitle, cancelSessionTitleEdit, commitSessionTitleEdit,
   handleDeleteSession, cancelDeleteSession, confirmDeleteSession,
-  loadSessions, refreshFinishedSession, refreshSessionSummaries, loadSharedSessions,
+  loadSessions, finishChatTurn, refreshFinishedSession, refreshSessionSummaries, loadSharedSessions,
   refreshSharedSummaries,
 } = useSessionDirectory({
   sessions, sessionsLoading, sessionsLoadingMore, sessionsHasMore,
