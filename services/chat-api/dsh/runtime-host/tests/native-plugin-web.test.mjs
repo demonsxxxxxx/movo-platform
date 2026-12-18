@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -200,6 +201,21 @@ test('native plugin stream uses its private DSH cookie and rejects unrelated str
     const closed = new Promise(resolve => client.once('close', resolve))
     client.send(JSON.stringify({ type: 'open', streamId: '2', endpoint: 'session/create', payload: {} }))
     await closed
+
+    const access = new WebSocket(`ws://127.0.0.1:${outer.address().port}/api/remote.mux`)
+    try {
+      await once(access, 'open')
+      const frame = { type: 'open', streamId: '3', endpoint: 'remoteAccess/follow', payload: { args: {} } }
+      const reply = once(access, 'message', { signal: AbortSignal.timeout(3000) })
+      access.send(JSON.stringify(frame))
+      const [data] = await reply
+      assert.deepEqual(JSON.parse(String(data)), frame)
+      const rejected = once(access, 'close', { signal: AbortSignal.timeout(3000) })
+      access.send(JSON.stringify({ type: 'item', streamId: '3', value: {} }))
+      await rejected
+    } finally {
+      access.terminate()
+    }
   } finally {
     for (const peer of nativeSockets.clients) peer.terminate()
     await new Promise(resolve => outer.close(resolve))
