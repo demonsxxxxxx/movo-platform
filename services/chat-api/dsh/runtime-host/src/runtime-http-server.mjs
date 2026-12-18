@@ -225,8 +225,8 @@ export class RuntimeHttpServer {
           (process.env.MOVO_DSH_PLUGIN_CHILD !== '1' || !body.mcpTurn || body.mcpLogin !== undefined)) {
         throw new Error('Connector turn Runtimes require the private child control plane')
       }
-      if (body.mcpLogin !== undefined && this.#isolated instanceof ContainerPluginRuntimePool) {
-        throw new Error('Connector login POC is only available in the isolated subprocess Runtime')
+      if (body.mcpLogin !== undefined && !requiresIsolatedRuntime(body.modelProfile)) {
+        throw new Error('Connector login requires a dedicated plugin Runtime')
       }
       body.modelProfile = await this.#pluginArchives.prepareProfile(body.modelProfile)
       const needsPersonalRuntime = requiresIsolatedRuntime(body.modelProfile)
@@ -273,21 +273,15 @@ export class RuntimeHttpServer {
         const body = await admitSessionBody(await readJson(request), this.#seedSource())
         return sendJson(response, 201, await this.#isolated.createSession(isolated, body))
       }
-      if (request.method === 'POST' && parts[3] === 'sessions' && parts.length === 6 &&
-          this.#isolated instanceof IsolatedPluginRuntimePool) {
+      if (request.method === 'POST' && parts[3] === 'sessions' && parts.length === 6) {
         const sessionId = decodeURIComponent(parts[4])
         if (parts[5] === 'send') return await this.#isolated.forwardTurn(isolated, sessionId, request, response)
         if (parts[5] === 'cancel') this.#isolated.releaseTurn(isolated, sessionId)
       }
-      if (request.method === 'POST' && parts[3] === 'sessions' && parts[5] === 'send' &&
-          this.#isolated instanceof ContainerPluginRuntimePool) {
-        const body = await readJson(request)
-        delete body.mcpTurn
-        delete body.mcpTurnRoute
-        return await this.#isolated.forwardJson(isolated, request, response, body)
+      if (request.method === 'POST' && parts[3] === 'sessions' && parts[5] === 'send') {
+        return sendJson(response, 404, { error: { code: 'not_found' } })
       }
-      if (request.method === 'DELETE' && parts[3] === 'sessions' && parts.length === 5 &&
-          this.#isolated instanceof IsolatedPluginRuntimePool) {
+      if (request.method === 'DELETE' && parts[3] === 'sessions' && parts.length === 5) {
         this.#isolated.releaseTurn(isolated, decodeURIComponent(parts[4]))
       }
       return await this.#isolated.forward(isolated, request, response)
@@ -376,9 +370,11 @@ export class RuntimeHttpServer {
           process.env.MOVO_DSH_PLUGIN_CHILD === '1' && runtime.isolationKey.startsWith(MCP_TURN_PREFIX)) {
         const closed = new AbortController()
         response.once('close', () => closed.abort())
-        const { name, args } = await readJson(request)
+        const { name, args, deferred, governancePermitId } = await readJson(request)
+        if (governancePermitId !== undefined && !/^[a-f0-9]{64}$/.test(governancePermitId)) throw new Error('Invalid governance permit')
         const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(120_000)])
-        return sendJson(response, 200, { value: await runtime.callConnectorTool(sessionId, name, args, signal) })
+        return sendJson(response, 200, { value: await runtime.callConnectorTool(sessionId, name, args, signal,
+          deferred === true, governancePermitId) })
       }
       if(request.method==='POST'&&parts[5]==='governed-tool'&&parts.length===6){
         const {name,args,permitId}=await readJson(request)
@@ -415,7 +411,7 @@ export class RuntimeHttpServer {
       }
       if (request.method === 'POST' && parts[5] === 'send') {
         const { sessionId: _unused, mcpTurnRoute, ...body } = await readJson(request)
-        const route = process.env.MOVO_DSH_PLUGIN_CHILD === '1' && process.connected ? mcpTurnRoute : undefined
+        const route = process.env.MOVO_DSH_PLUGIN_CHILD === '1' ? mcpTurnRoute : undefined
         return sendJson(response, 202, await runtime.send({ ...body, sessionId, mcpTurnRoute: route }))
       }
       if (request.method === 'POST' && parts[5] === 'compact' && parts.length === 6) {

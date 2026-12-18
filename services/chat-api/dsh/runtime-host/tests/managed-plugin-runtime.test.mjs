@@ -9,8 +9,68 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { RuntimeHttpServer } from '../src/runtime-http-server.mjs'
+import { TEMPORAL_CONTEXT, modelProfile, ndjson, requestBody } from './support/runtime-admission.mjs'
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'managed-plugin')
+
+test('DSH dispatches a session tool through its dedicated enterprise child', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'movo-enterprise-tool-'))
+  const name = 'movo_plugin_smoke'
+  const requestId = 'turn-8571b9e2-1b5f-4d94-9e9d-82c088fc044f'
+  const isolationKey = `mcp-turn:${requestId}:0`
+  const sessionId = 'enterprise-session'
+  let modelCalls = 0
+  const exchanges = []
+  const gateway = createServer(async (req, res) => {
+    const body = await requestBody(req)
+    if (req.url === '/internal/dsh/mcp-login-credential') {
+      exchanges.push({ scope: body, authorization: req.headers.authorization })
+      return res.end(JSON.stringify({ access_token: 'fixture-token' }))
+    }
+    ndjson(res, modelCalls++ === 0 ? [
+      { type: 'tool-call', id: 'enterprise-call', name, arguments: '{}' },
+      { type: 'finish', reason: { kind: 'tool-calls' } },
+    ] : [{ type: 'text-delta', text: 'DONE' }, { type: 'finish', reason: { kind: 'stop' } }])
+  })
+  const host = new RuntimeHttpServer({ storageRoot: join(root, 'storage') })
+  try {
+    await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${gateway.address().port}`
+    const base = `http://127.0.0.1:${(await host.start()).port}`
+    await cp(fixture, join(root, 'package'), { recursive: true })
+    const spec = join(root, 'fixture.tgz')
+    execFileSync('tar', ['-czf', spec, 'package'], { cwd: root })
+    const plugin = { name: 'movo-dsh-test-bundle', installation_id: 'b'.repeat(24), version: '1.0.0',
+      source_scope: 'organization', spec, tool_names: [name], session_tools: [name] }
+    const profile = modelProfile(origin + '/model', { subjectUserId: 'speaker', plugins: [plugin] })
+    const { runtimeId } = await request(base, '/v1/runtimes', 'POST', {
+      tenantId: 'tenant', profileVersion: profile.profileVersion, isolationKey: 'enterprise-chat', modelProfile: profile,
+    })
+    const path = `/v1/runtimes/${runtimeId}/sessions`
+    await request(base, path, 'POST', { sessionId })
+    const target = { isolationKey, tools: [name], grant: 'private-fixture', expiresAt: Math.floor(Date.now() / 1000) + 120,
+      pluginBinding: JSON.stringify([plugin.installation_id, plugin.name, plugin.version, spec, '']),
+      url: origin + '/internal/dsh/mcp-login-credential' }
+    await request(base, `${path}/${sessionId}/send`, 'POST', {
+      requestId, mode: 'followup', content: [{ type: 'text', data: { text: 'List services' } }],
+      temporalContext: TEMPORAL_CONTEXT,
+      mcpTurn: { parentRuntimeId: runtimeId, parentSessionId: sessionId, targets: [target] },
+    })
+    const deadline = Date.now() + 45_000
+    let events
+    do {
+      await new Promise(resolve => setTimeout(resolve, 150))
+      events = (await request(base, `${path}/${sessionId}/events`)).events
+    } while (!events.some(event => event.nativeType === 'turn/end') && Date.now() < deadline)
+    assert.deepEqual(exchanges, [{ scope: { runtime: isolationKey, tool: name }, authorization: 'Bearer private-fixture' }])
+    assert.match(JSON.stringify(events), /FIXTURE_AUTH_OK/)
+    assert.doesNotMatch(JSON.stringify(events), /private-fixture|fixture-token/)
+  } finally {
+    await host.stop()
+    await new Promise(resolve => gateway.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 async function request(base, path, method = 'GET', body) {
   const response = await fetch(`${base}${path}`, {

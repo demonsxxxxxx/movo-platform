@@ -122,8 +122,9 @@ department ACL mapping and production rollout are outside this pilot.
 
 ## Use AD sign-in in organization plugins
 
-Deploy chat-api and dsh-runtime-host from the same revision. With
-`MOVO_ENTERPRISE_IDENTITY_ENABLED=true` in subprocess mode, review the code of
+Deploy chat-api and dsh-runtime-host from the same revision, including the
+image used for sandbox plugin containers. With
+`MOVO_ENTERPRISE_IDENTITY_ENABLED=true`, review the code of
 **every enabled organization plugin** before rollout. Enabling a plugin lets
 its server-side code request the employee's company JWT via
 `await ctx.enterpriseAuth.accessToken()`. Use it only in memory for requests to
@@ -146,13 +147,26 @@ replacing its package or revoking access blocks further redemption. Logout
 stops the login runtimes; it cannot revoke copies of an already issued company
 JWT at the issuer.
 
-Ordinary web chat routes uniquely owned, session-exposed tools to a dedicated
-child per organization plugin for that turn. Only an active invocation can
-request the credential. A chat subprocess that also runs personal plugins
-cannot use this route because its IPC channel is shared. Container sandboxes
-and desktop hosts do not receive web login grants. On upstream upgrades,
-recheck the Runtime Host's identity provider, tool dispatch and history
-isolation together with the chat API. The DSH core is unchanged.
+Web chat authorizes only a uniquely owned, session-exposed organization tool
+for the current speaker and active turn. With on-demand loading the tool also
+needs its installed tool contract. Personal plugins run separately. If a
+legacy chat process loads a personal plugin alongside organization plugins,
+the whole shared process is ineligible for this route.
+
+In sandbox mode, the parent Runtime Host retains the grant. A dedicated
+plugin container uses its own lease on the existing sandbox relay. Only the
+authorized plugin backend can receive the JWT: during its login for a page,
+or during its tool invocation in chat. Ordinary chat containers and desktop
+hosts receive no web login grants. Keep the internal Compose address
+`http://chat-api:8000` and the existing gateway rules; do not publish the
+credential endpoint. The approved MCP Gateway must be reachable through the
+existing sandbox egress policy.
+
+The login routes and directory startup hook use MOVO's `ProductExtension`.
+On upstream upgrades, check `extension_api`, the Runtime Host's tool dispatch,
+lease relay and history isolation together. Roll back both images together,
+including the sandbox runtime image. Keep data volumes and session secrets.
+The DSH core and plugin package are unchanged.
 
 ### Check the Connector
 
@@ -168,8 +182,8 @@ catalogs, invoke a permitted read-only tool in chat, then verify cancellation
 and sign-out stop further redemption. Connector enablement is local to its
 Host and does not synchronize from the desktop.
 
-The 72 rollout appends a release-specific source-bind Compose override after the
-existing five Compose files. [The checked-in template](compose.connector-mounted-pilot.yml)
+The older mounted pilot appends a release-specific source-bind Compose override
+after its five Compose files. [The checked-in template](compose.connector-mounted-pilot.yml)
 preserves the source mounts and listeners. For that stack, use the approved
 LAN IP, absolute source path, and the existing port settings (`MOVO_PORT=18372`,
 `MOVO_PLUGIN_UI_PORT=18373`). New image builds do not need the source-bind
@@ -192,8 +206,8 @@ short-lived session- and Connector-scoped grant to that Runtime, not to the
 browser. The Host's `enterpriseAuth.accessToken()` redeems it only while the
 login, account, AD binding and plugin access remain active. This reuses the
 Host and the Connector's existing auth method, without a separate identity
-service or a Gateway protocol change. The POC implementation is limited to
-MOVO's subprocess plugin mode.
+service or a Gateway protocol change. The following fixture exercises MOVO's
+subprocess plugin mode.
 
 ### Reproduce the integration check
 

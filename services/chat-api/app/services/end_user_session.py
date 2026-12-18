@@ -10,6 +10,7 @@ from app.core.db import get_db
 from app.core.end_user_auth import parse_and_verify_session_token
 from app.core.tenant import add_main_scope, resolve_main_id
 from app.services.end_user_session_activity import record_session_activity
+from app.services.enterprise_identity import SESSION_SOURCE
 
 
 USER_COLLECTION = "end_users"
@@ -44,12 +45,12 @@ async def resolve_session_by_id(token_id: str) -> dict:
     if not session_doc:
         raise HTTPException(status_code=401, detail="session_not_found")
 
-    if session_doc.get("auth_source") == "enterprise-ad" and not settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
+    if session_doc.get("auth_source") == SESSION_SOURCE and not settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
         raise HTTPException(status_code=401, detail="enterprise_login_disabled")
     if settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
         binding_id = session_doc.get("enterprise_binding_id")
         if (
-            session_doc.get("auth_source") != "enterprise-ad"
+            session_doc.get("auth_source") != SESSION_SOURCE
             or session_doc.get("main_id") != settings.MOVO_ENTERPRISE_MAIN_ID
             or not session_doc.get("enterprise_work_id")
             or not isinstance(binding_id, str) or not ObjectId.is_valid(binding_id)

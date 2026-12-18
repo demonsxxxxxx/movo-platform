@@ -19,6 +19,7 @@ services:
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/runtime_coordinator.py:/app/app/dsh_runtime/runtime_coordinator.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/profile/plugins.py:/app/app/dsh_runtime/profile/plugins.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/main.py:/app/app/main.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/product/enterprise_identity.py:/app/app/product/enterprise_identity.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/dsh_runtime/turn_runner.py:/app/app/dsh_runtime/turn_runner.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/services/end_user_session.py:/app/app/services/end_user_session.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/services/mcp_login_credential.py:/app/app/services/mcp_login_credential.py:ro"

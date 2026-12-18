@@ -16,6 +16,7 @@ from app.dsh_runtime.errors import DshRuntimeError
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.dsh_runtime.profile.service import RuntimeProfilePublisher
 from app.dsh_runtime.runtime_coordinator import RuntimeCoordinator
+from app.services.enterprise_identity import SESSION_SOURCE
 from app.services.mcp_login_credential import CONNECTOR_NAME, authorized_plugin, fixture_poc_enabled, issue_runtime_credential
 from .backfill import backfill_browser_capabilities
 from .tickets import PluginUiTicket, PluginUiTickets
@@ -89,7 +90,7 @@ class PluginUiService:
         isolation = None
         max_age = None
         settings = get_settings()
-        if login_session and login_session.get("auth_source") == "enterprise-ad" and authorized_plugin(settings, plugin):
+        if login_session and login_session.get("auth_source") == SESSION_SOURCE and authorized_plugin(settings, plugin):
             if (login_session.get("main_id"), login_session.get("user_id")) != (tenant_id, user_id):
                 raise HTTPException(401, "mcp_login_required")
             isolation, credential, max_age = issue_runtime_credential(settings, login_session, plugin, profile.profile_version)

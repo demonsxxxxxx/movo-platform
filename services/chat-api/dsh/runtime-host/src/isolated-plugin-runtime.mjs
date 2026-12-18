@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { pluginUserHome } from './plugin-user-home.mjs'
 import { RuntimeIdleReaper } from './runtime-idle-reaper.mjs'
 import { SharedOperation } from './shared-operation.mjs'
-import { turnTargets } from './enterprise-mcp-turn.mjs'
+import { forwardConnectorTurn } from './enterprise-mcp-turn.mjs'
 import { readJson, sendJson } from './http-utils.mjs'
 
 const HOST_ENTRY = resolve(dirname(fileURLToPath(import.meta.url)), 'host.mjs')
@@ -177,24 +177,7 @@ export class IsolatedPluginRuntimePool {
     const { mcpTurn, mcpTurnRoute: _unused, ...body } = await readJson(request)
     const send = payload => this.#reaper.use(entry, () => requestJson(entry.port, entry.token, 'POST', path, payload))
     if (!mcpTurn) return sendJson(response, 202, await send(body))
-    if (mcpTurn.parentRuntimeId !== entry.runtime.runtimeId || mcpTurn.parentSessionId !== sessionId) {
-      throw new Error('Connector turn does not match the chat Runtime and Session')
-    }
-    const targets = turnTargets(mcpTurn.targets, body.requestId, entry.profile)
-    if (entry.turns.has(sessionId)) throw new Error('A Connector turn is already active in this Session')
-    const turn = { targets, requestId: body.requestId, stop: new AbortController(), calls: new Map(), tail: Promise.resolve() }
-    entry.turns.set(sessionId, turn)
-    turn.expiry = setTimeout(() => this.releaseTurn(entry, sessionId, turn.requestId),
-      Math.max(0, mcpTurn.targets[0].expiresAt * 1000 - Date.now()))
-    turn.expiry.unref()
-    try {
-      sendJson(response, 202, await send({
-        ...body, mcpTurnRoute: [...targets.keys()],
-      }))
-    } catch (error) {
-      this.releaseTurn(entry, sessionId, turn.requestId)
-      throw error
-    }
+    sendJson(response, 202, await forwardConnectorTurn(this, entry, sessionId, mcpTurn, body, send))
   }
 
   releaseTurn(entry, sessionId, requestId) {

@@ -9,7 +9,7 @@ import { registerDeferredSkills } from './deferred-plugin-skills.mjs'
 import { sideSeed, resetSideControls } from './side-session.mjs'
 import { buildForkSeed } from '@deepseek-ai/dsh-session'
 import { requireEnterprisePreset, usesEnterpriseHost } from './runtime-placement.mjs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { chmod, mkdir } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -65,9 +65,10 @@ import { NativePluginWeb } from './native-plugin-web.mjs'
 import { migrateLegacyHostStorage } from './plugin-user-home.mjs'
 import { NativeCompactionCommand } from './native-compaction-command.mjs'
 import { readContextUsage } from './official-host/context-usage.mjs'
-import { ConnectorTurnRelay } from './connector-turn-relay.mjs'
+import { ConnectorTurnRelay, SandboxTurnRelay } from './connector-turn-relay.mjs'
+import { boundTurnTargets, MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
+import { sandboxRelayUrl } from './enterprise-mcp-login.mjs'
 import { SharedOperation } from './shared-operation.mjs'
-import { MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export class KernelRuntime {
   #ctx
@@ -146,26 +147,27 @@ export class KernelRuntime {
         plugins: this.#composition.availablePlugins,
       })
     }
-    this.#isolationAdmissionDispose = installIsolatedExecutionAdmission(ctx, {
-      bridgeTools: this.modelProfile?.toolProfile?.tools?.filter(tool =>
-        !this.modelProfile?.toolProfile?.nativeReplacements?.includes(tool.name)).map(tool => tool.name) ?? [],
-    })
     this.#ctx = ctx
-    if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && process.connected && !this.#enterpriseAuth &&
+    if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && (process.connected || sandboxRelayUrl('enterprise-turn')) && !this.#enterpriseAuth &&
         this.modelProfile?.plugins?.length && this.modelProfile.plugins.every(p => p.source_scope === 'organization')) {
-      this.#connectorRelay = new ConnectorTurnRelay()
+      this.#connectorRelay = process.connected ? new ConnectorTurnRelay() : new SandboxTurnRelay()
       this.#connectorHook = ctx.on('tools/execute', async (exec, next) => {
         const turn = this.#connectorTurns.get(exec.agent?.id)
-        if (!turn?.definitions.has(exec.name)) return next()
+        if (!turn?.definitions?.has(exec.name)) return next()
         const scope = scopeOf(exec.agent.ctx)
-        if (ctx.tools.executable(exec.name, scope, exec.toolSet) !== turn.definitions.get(exec.name) ||
-            ctx.tools.executable(exec.name, scope) !== turn.definitions.get(exec.name)) {
+        if (exec.definition !== turn.definitions.get(exec.name) ||
+            ctx.tools.get(exec.name, scope) !== exec.definition) {
           throw new Error('Connector tool is no longer admitted in this Session')
         }
         return this.#connectorRelay.call(exec.agent.id, turn.requestId, exec.name, exec.arguments,
           AbortSignal.any([exec.signal, turn.stop.signal, AbortSignal.timeout(150_000)]))
       }, { global: true })
     }
+    // A relayed tool acquires its execution permit in the dedicated child.
+    this.#isolationAdmissionDispose = installIsolatedExecutionAdmission(ctx, {
+      bridgeTools: this.modelProfile?.toolProfile?.tools?.filter(tool =>
+        !this.modelProfile?.toolProfile?.nativeReplacements?.includes(tool.name)).map(tool => tool.name) ?? [],
+    })
     this.#productExtension = await installProductRuntimeExtension(ctx, {getModelProfile:()=>this.modelProfile,createUserMessage})
     this.#nativePluginWeb = new NativePluginWeb(ctx, this.modelProfile?.plugins)
     this.#managedPlugins = new ManagedPluginBridge(ctx)
@@ -214,12 +216,7 @@ export class KernelRuntime {
         profileVersion: this.profileVersion,
       }, { skillInvocations: this.#skillInvocations })
     }
-    const invokeDeferred = this.#invokeDeferredTool && ((plugin, name, args, exec) =>
-      this.#invokeDeferredTool(plugin, name, args, {
-        signal: exec.signal, operation: exec.operation,
-        context: this.deferredInvocationContext(exec.agent),
-        modelProfile: this.modelProfile,
-      }))
+    const invokeDeferred = this.#invokeDeferredTool && this.#invokePlugin.bind(this)
     this.#deferredSkillDispose = registerDeferredSkills(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
     this.#deferredResourceDispose = registerDeferredSkillResources(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
     this.#deferredToolDispose = registerDeferredTools(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
@@ -328,6 +325,17 @@ export class KernelRuntime {
     return structuredClone(liveSessionEvents(agent.session))
   }
 
+  #invokePlugin(plugin, name, args, { agent, signal, operation, governancePermitId }) {
+    const turn = this.#connectorTurns.get(agent.id)
+    const target = operation === undefined || operation === 'tool' ? turn?.targets?.get(name) : undefined
+    if (target && target.plugin !== plugin) throw new Error('Connector tool owner changed')
+    return this.#invokeDeferredTool(plugin, name, args, {
+      signal: target ? AbortSignal.any([signal, turn.stop.signal]) : signal,
+      operation, governancePermitId, target,
+      context: this.deferredInvocationContext(agent), modelProfile: this.modelProfile,
+    })
+  }
+
   deferredInvocationContext(agent) {
     const key = agent.session.header.personalConversationKey
     const events = liveSessionEvents(agent.session).map(event =>
@@ -383,7 +391,7 @@ export class KernelRuntime {
   }
 
   async send({ sessionId, requestId, mode, content, temporalContext, turnContext, permissionPreset, approvalReviewer,
-    approvalPolicy, mcpTurnRoute }) {
+    approvalPolicy, mcpTurnRoute, mcpTurn }) {
     const agent = this.#requireAgent(sessionId)
     if (this.#compactionCommand.isActive(sessionId)) throw new Error('Session has an active compaction command')
     if (this.#compactionCommand.accepts(content)) return this.#compactionCommand.start(this.#ctx, agent)
@@ -437,15 +445,27 @@ export class KernelRuntime {
       source: { kind: 'user' },
     })
     let connectorTurn
-    if (mcpTurnRoute !== undefined) {
-      if (!this.#connectorRelay || !Array.isArray(mcpTurnRoute) || mode === 'steer' ||
-          agent.session.header.agentPreset !== ASKAI_ENTERPRISE_PRESET_ID || agent.session.header.cwd ||
-          this.#connectorTurns.has(sessionId)) {
+    if (mcpTurnRoute !== undefined || mcpTurn !== undefined) {
+      const { agentPreset, cwd } = agent.session.header
+      // DSH 0.3 stores cwd but drops custom fields from the persisted header.
+      const personalConversationKey = cwd && basename(cwd)
+      const personal = this.#connectorRelay instanceof SandboxTurnRelay && process.env.MOVO_PERSONAL_SPACE_ROOT &&
+        validConversationSpaceKey(personalConversationKey) && cwd === join(process.env.MOVO_PERSONAL_SPACE_ROOT, 'conversations', personalConversationKey)
+      if (mode === 'steer' || agentPreset !== ASKAI_ENTERPRISE_PRESET_ID || (cwd && !personal) || this.#connectorTurns.has(sessionId)) {
         throw new Error('Connector turn is unavailable for this Session')
       }
-      const definitions = new Map(mcpTurnRoute
-        .map(name => [name, this.#ctx.tools.executable(name)]).filter(([, definition]) => definition))
-      connectorTurn = { requestId, definitions, stop: new AbortController() }
+      if (mcpTurn !== undefined) {
+        if (mcpTurnRoute !== undefined || !this.#invokeDeferredTool || !usesEnterpriseHost(this.modelProfile)) {
+          throw new Error('Invalid deferred Connector turn')
+        }
+        const targets = boundTurnTargets(mcpTurn, requestId, this.runtimeId, sessionId, this.modelProfile)
+        connectorTurn = { requestId, targets, stop: new AbortController() }
+      } else {
+        if (!this.#connectorRelay || !Array.isArray(mcpTurnRoute)) throw new Error('Invalid Connector route')
+        const definitions = new Map(mcpTurnRoute
+          .map(name => [name, this.#ctx.tools.get(name)]).filter(([, definition]) => definition))
+        connectorTurn = { requestId, definitions, stop: new AbortController() }
+      }
       this.#connectorTurns.set(sessionId, connectorTurn)
     }
     try {
@@ -467,7 +487,7 @@ export class KernelRuntime {
     if (!turn || this.#connectorTurns.get(sessionId) !== turn) return
     this.#connectorTurns.delete(sessionId)
     turn.stop.abort()
-    this.#connectorRelay.end(sessionId, turn.requestId)
+    this.#connectorRelay?.end(sessionId, turn.requestId)
   }
 
   async executePluginCommand(sessionId, selectedId, line) {
@@ -682,19 +702,19 @@ export class KernelRuntime {
     const agent=this.#requireAgent(sessionId)
     return this.#productExtension.runApproved(permitId,async()=>{
       const deferred=(this.modelProfile?.deferredPlugins??[]).filter(plugin=>plugin.tool_names?.includes(name))
-      if(deferred.length===1&&this.#invokeDeferredTool)return this.#invokeDeferredTool(deferred[0],name,args,{
-        signal,operation:'tool',context:this.deferredInvocationContext(agent),modelProfile:this.modelProfile,
-        governancePermitId:permitId})
+      if(deferred.length===1&&this.#invokeDeferredTool)return this.#invokePlugin(deferred[0],name,args,{
+        signal,agent,operation:'tool',governancePermitId:permitId})
       return executePluginInvocation(this.#ctx,agent,this.modelProfile?.plugins,name,args,signal,'tool')
     })
   }
 
-  async callConnectorTool(sessionId, name, args, signal) {
+  async callConnectorTool(sessionId, name, args, signal, deferred = false, governancePermitId) {
     const agent = this.#requireAgent(sessionId)
     const plugin = this.modelProfile?.plugins?.[0]
     if (!this.#enterpriseAuth?.execute || !plugin?.tool_names?.includes(name) ||
-        !this.#ctx.tools.executable(name, scopeOf(agent.ctx))) throw new Error('Connector tool is not available')
+        !this.#ctx.tools.get(name, scopeOf(agent.ctx))) throw new Error('Connector tool is not available')
     return this.#enterpriseAuth.execute(name, signal, async () => {
+      if (deferred) return this.callDeferredTool(sessionId, name, args, signal, 'tool', governancePermitId)
       const { results } = await this.#ctx.tools.execute({ agent, signal, calls: [{
         type: 'tool-call', id: `mcp-${randomUUID()}`, name, arguments: JSON.stringify(args),
       }] })
@@ -756,7 +776,7 @@ export class KernelRuntime {
     this.#userQuestions?.dispose()
     this.#isolationAdmissionDispose?.()
     this.#connectorHook?.()
-    this.#connectorRelay?.dispose()
+    this.#connectorRelay?.dispose?.()
     this.#productExtension?.dispose?.()
     this.#toolBridge?.dispose()
     this.#webSearchDispose?.()

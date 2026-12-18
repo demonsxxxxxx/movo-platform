@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import fastapi.routing
 from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 
-from app.api.endpoints import session_shares
-from app.main import app
+from app.api.endpoints import enterprise_login, mcp_login_credential, session_shares
+from app.core.config import Settings
+from app.main import app, product_extension
 
 
 def test_session_share_router_mounted_under_api_prefix() -> None:
@@ -47,3 +49,20 @@ def test_session_share_router_mounted_under_api_prefix() -> None:
     }
     missing = expected - mounted
     assert not missing, f"session-share routes missing under /api: {sorted(missing)}"
+
+
+def test_enterprise_extension_keeps_public_login_and_internal_grants_separate(monkeypatch):
+    assert product_extension.routers.count(enterprise_login.router) == 1
+    settings = Settings(MOVO_ENTERPRISE_IDENTITY_ENABLED=False, MOVO_ENTERPRISE_MCP_POC_ENABLED=False)
+    for module in (enterprise_login, mcp_login_credential):
+        monkeypatch.setattr(module, "get_settings", lambda: settings)
+    client = TestClient(app)
+    base = "/api/auth/enterprise"
+    assert client.get(f"{base}/config").json() == {"enabled": False, "adLoginUrl": None}
+    assert client.post(f"{base}/login/user").status_code == 404
+    settings.MOVO_ENTERPRISE_IDENTITY_ENABLED = True
+    for target in ("user", "admin"):
+        assert client.post(f"{base}/login/{target}").status_code == 401
+    body = {"runtime": "mcp-login:" + "f" * 64}
+    assert client.post("/internal/dsh/mcp-login-credential", json=body).status_code == 401
+    assert client.post("/api/internal/dsh/mcp-login-credential", json=body).status_code == 404

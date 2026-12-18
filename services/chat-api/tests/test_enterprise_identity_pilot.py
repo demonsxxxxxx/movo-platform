@@ -14,9 +14,12 @@ from pymongo.errors import DuplicateKeyError
 
 from app.api.endpoints import auth, enterprise_login, mcp_login_credential as redeem_api
 from app.core.config import Settings
+from app.core.end_user_auth import hash_password
 from app.dsh_runtime.plugin_ui import service as plugin_ui
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.governance import position_policy
+from app.product import enterprise_identity as identity_extension
+from app.product.extensions import ProductExtension
 from app.services import end_user_session, enterprise_identity
 from app.services import mcp_login_credential as mcp_credential
 
@@ -43,6 +46,30 @@ def company_header(*, key=TEST_KEY, algorithm="HS256", omit=None, **overrides):
     if omit:
         claims.pop(omit)
     return {"Authorization": "Bearer " + jwt.encode(claims, key, algorithm=algorithm)}
+
+
+@pytest.mark.asyncio
+async def test_ad_extension_preserves_installed_policy_and_indexes_only_when_enabled(monkeypatch):
+    startup = AsyncMock()
+    installed = ProductExtension(extension_id="test", edition="private", features={"billing": True},
+                                 routers=(auth.router,), startup=(startup,), login_access_policy=object())
+    disabled = identity_extension.with_enterprise_identity(installed, enabled=False)
+    assert disabled.startup == installed.startup
+    assert disabled.routers == (enterprise_login.router, auth.router)
+    enabled = identity_extension.with_enterprise_identity(installed, enabled=True)
+    assert enabled.capability_payload() == installed.capability_payload()
+    assert enabled.login_access_policy is installed.login_access_policy
+    assert enabled.routers == disabled.routers
+    index = AsyncMock()
+    db = FakeDatabase(user_identities=SimpleNamespace(create_index=index))
+    monkeypatch.setattr(identity_extension, "get_db", lambda: db)
+    for callback in enabled.startup:
+        await callback()
+    startup.assert_awaited_once()
+    index.assert_awaited_once_with(
+        [("main_id", 1), ("provider", 1), ("provider_user_id", 1)],
+        unique=True, name="identity_provider_user_unique",
+    )
 
 
 @pytest.mark.parametrize(("roles", "admin_ids", "expected"), [
@@ -261,7 +288,12 @@ def test_connector_handoff_has_login_instance_scope_and_denies_revoked_credentia
 
 
 @pytest.mark.asyncio
-async def test_enterprise_plugins_follow_the_effective_installation_without_configuration(monkeypatch):
+@pytest.mark.parametrize("sandbox", [False, True])
+async def test_enterprise_plugins_follow_the_effective_installation_without_configuration(monkeypatch, sandbox):
+    if sandbox:
+        monkeypatch.setenv("MOVO_SANDBOX_MANAGER_URL", "http://sandbox-manager")
+    else:
+        monkeypatch.delenv("MOVO_SANDBOX_MANAGER_URL", raising=False)
     cfg = company_config(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, END_USER_AUTH_SECRET="u" * 40)
     plugin = {"name": "directory", "source_scope": "organization", "installation_id": "directory-id",
               "version": "1.0.0", "archive_id": "archive", "archive_digest": "f" * 64}
@@ -272,8 +304,18 @@ async def test_enterprise_plugins_follow_the_effective_installation_without_conf
     catalog = AsyncMock(return_value=[plugin])
     monkeypatch.setattr(MongoPluginCatalog, "list_enabled", catalog)
     runtime, handoff, _ = mcp_credential.issue_runtime_credential(cfg, session, plugin, "profile")
+    assert handoff["expiresAt"] == str(int(session["expires_at"].timestamp()))
     assert await mcp_credential.redeem_runtime_credential(cfg, handoff["grant"], runtime) == "synthetic"
     catalog.assert_awaited_once_with("tenant", "employee")
+    for changes in ({"user_id": "other"}, {"main_id": "other"}, {"token_id": "other-login"},
+                    {"mcp_company_credential": None}, {"expires_at": datetime.fromtimestamp(1, timezone.utc)}):
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_credential, "resolve_session_by_id", AsyncMock(return_value={
+                "main_id": "tenant", "session": {**session, **changes},
+            }))
+            with pytest.raises(HTTPException) as stale:
+                await mcp_credential.redeem_runtime_credential(cfg, handoff["grant"], runtime)
+            assert stale.value.status_code == 401
     for changes in ({"source_scope": "personal"}, {"archive_digest": "a" * 64}, {"archive_id": "replacement"},
                     {"installation_id": "new"}, {"version": "1.0.1"}):
         catalog.return_value = [{**plugin, **changes}]
@@ -282,11 +324,23 @@ async def test_enterprise_plugins_follow_the_effective_installation_without_conf
         assert denied.value.status_code == 403
     assert not mcp_credential.authorized_plugin(cfg, {**plugin, "source_scope": "personal"})
     assert mcp_credential.authorized_plugin(cfg, {"source_scope": "organization", "spec": "directory@1.0.0"})
-    monkeypatch.setenv("MOVO_SANDBOX_MANAGER_URL", "http://sandbox-manager")
-    assert not mcp_credential.mcp_login_enabled(cfg)
-    monkeypatch.delenv("MOVO_SANDBOX_MANAGER_URL")
+    assert mcp_credential.mcp_login_enabled(cfg)
     cfg.MOVO_ENTERPRISE_IDENTITY_ENABLED = False
+    assert not mcp_credential.mcp_login_enabled(cfg)
     assert not mcp_credential.authorized_plugin(cfg, plugin)
+
+
+def test_sandbox_does_not_bypass_fixture_restrictions(monkeypatch):
+    monkeypatch.setenv("MOVO_SANDBOX_MANAGER_URL", "http://sandbox-manager")
+    cfg = company_config(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, MOVO_ENTERPRISE_MCP_POC_ENABLED=True)
+    connector = {"source_scope": "organization", "name": mcp_credential.CONNECTOR_NAME}
+    assert not mcp_credential.mcp_login_enabled(cfg)
+    cfg.COMPANY_LOGIN_JWT_ISSUER = mcp_credential.FIXTURE_ISSUER
+    assert mcp_credential.authorized_plugin(cfg, connector)
+    assert not mcp_credential.authorized_plugin(cfg, {**connector, "source_scope": "personal"})
+    assert not mcp_credential.authorized_plugin(cfg, {**connector, "name": "other", "spec": "other@1.0.0"})
+    cfg.MOVO_ENTERPRISE_IDENTITY_ENABLED = False
+    assert not mcp_credential.authorized_plugin(cfg, connector)
 
 
 @pytest.mark.asyncio
@@ -299,6 +353,18 @@ async def test_concurrent_provisioning_never_adopts_a_matching_local_login(direc
     assert employees[0]["_id"] != local.inserted_id
     assert employees[0]["login_name"] != identity.username
     assert len(directory_db.end_users.rows) == 2 and len(directory_db.user_identities.rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_signed_work_ids_preserve_case_and_leading_zeroes(directory_db):
+    users = []
+    for work_id in ("E01", "e01", "E1"):
+        token = company_header(workid=work_id)["Authorization"][7:]
+        identity = enterprise_identity.read_company_identity(company_config(), token)
+        user = await enterprise_identity.resolve_ad_employee(directory_db, "tenant-a", identity)
+        assert user["source_user_id"] == work_id
+        users.append(user["_id"])
+    assert len(set(users)) == 3
 
 
 @pytest.mark.asyncio
@@ -355,6 +421,20 @@ def test_discovery_preserves_configured_scheme(pilot, scheme):
     assert client.get("/auth/enterprise/config").json() == {"enabled": False, "adLoginUrl": None}
 
 
+def test_disabled_ad_keeps_native_password_login_and_session(pilot, monkeypatch):
+    client, cfg, db, employee, _ = pilot
+    cfg.MOVO_ENTERPRISE_IDENTITY_ENABLED = False
+    employee["password_hash"], employee["password_salt"] = hash_password("test-password")
+    db.end_users.find = lambda _: SimpleNamespace(to_list=AsyncMock(return_value=[employee]))
+    monkeypatch.setattr(auth, "load_tenant_candidates", AsyncMock(return_value=[{"mainId": employee["main_id"]}]))
+    result = client.post("/auth/login", json={"username": employee["login_name"], "password": "test-password"})
+    assert result.json()["code"] == 0
+    session = db.end_user_sessions.insert_one.await_args.args[0]
+    assert session["user_id"] == str(employee["_id"])
+    assert {"auth_source", "enterprise_binding_id", "mcp_company_credential"}.isdisjoint(session)
+    db.user_identities.find_one.assert_not_awaited()
+
+
 def test_flag_tenant_employee_binding_and_native_user_session(pilot):
     client, cfg, db, employee, binding_id = pilot
     headers = company_header()
@@ -362,6 +442,7 @@ def test_flag_tenant_employee_binding_and_native_user_session(pilot):
     assert client.post("/auth/enterprise/login/user", headers=headers).status_code == 404
     cfg.MOVO_ENTERPRISE_IDENTITY_ENABLED = True
     assert client.post("/auth/login", json={"username": "legacy", "password": "legacy"}).status_code == 403
+    assert client.post("/auth/login/select-tenant", json={"challengeToken": "challenge", "mainId": "tenant-a"}).status_code == 403
     assert client.post("/auth/admin-sso").status_code == 403
     assert client.post("/auth/enterprise/login/admin", headers=headers).status_code == 403
     response = client.post("/auth/enterprise/login/user", headers=headers)

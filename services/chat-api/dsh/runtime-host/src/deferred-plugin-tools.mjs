@@ -36,6 +36,10 @@ export async function invokeDeferredTool(pool, prepareProfile, body, plugin, nam
   const key = createHash('sha256').update(JSON.stringify([body.isolationKey, plugin.installation_id])).digest('hex')
   const isolationKey = DEFERRED_PLUGIN_PREFIX + key
   const modelProfile = await prepareProfile({ ...profile, plugins: [declaration] })
+  if (execution.target) {
+    return pool.callEnterpriseTool({ tenantId: body.tenantId, profileVersion: body.profileVersion, modelProfile },
+      execution.target, { name, args, context, governancePermitId }, signal)
+  }
   const runtime = pool.findByIsolation(isolationKey) ?? await pool.create({ ...body, isolationKey, modelProfile })
   pool.get(runtime.runtimeId).profile = modelProfile
   signal?.throwIfAborted()

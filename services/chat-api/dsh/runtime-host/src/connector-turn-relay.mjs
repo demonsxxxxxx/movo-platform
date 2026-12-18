@@ -1,4 +1,33 @@
 import { randomUUID } from 'node:crypto'
+import { sandboxRelayUrl } from './enterprise-mcp-login.mjs'
+
+// A chat container sends tool requests, never a login grant or a credential.
+export class SandboxTurnRelay {
+  #url = sandboxRelayUrl('enterprise-turn')
+  #token = process.env.MOVO_EXECUTION_ADMISSION_TOKEN
+
+  async #post(body, signal) {
+    const response = await fetch(this.#url, {
+      method: 'POST', redirect: 'error', signal,
+      headers: { authorization: `Bearer ${this.#token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const value = await response.json()
+    if (!response.ok) throw new Error('Connector turn relay unavailable')
+    return value
+  }
+
+  async call(sessionId, requestId, name, args, signal) {
+    const { result } = await this.#post({ action: 'call', sessionId, requestId, name, args }, signal)
+    if (typeof result?.isError !== 'boolean') throw new Error('Connector turn execution unavailable')
+    return result
+  }
+
+  end(sessionId, requestId) {
+    void this.#post({ action: 'end', sessionId, requestId }, AbortSignal.timeout(2500))
+      .catch(() => console.warn('Connector turn release was not confirmed'))
+  }
+}
 
 // The chat subprocess only sees a route declaration; its parent retains the
 // grant. The private channel is the IPC channel of that exact child process.

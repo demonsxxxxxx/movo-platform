@@ -137,7 +137,6 @@ from app.api.endpoints import (
     dsh_plugin_archives,
     dsh_skill_bundles,
     debug,
-    enterprise_login,
     documents,
     dsh_model_gateway,
     dsh_tool_gateway,
@@ -176,7 +175,6 @@ app.include_router(desktop_release.router, prefix="/api")
 app.include_router(user_questions.router, prefix="/api")
 app.include_router(desktop_question_answers.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
-app.include_router(enterprise_login.router, prefix="/api")
 if not settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
     from app.api.endpoints import sso_connectors
 
@@ -222,13 +220,16 @@ app.include_router(sandbox_audit_internal.router)
 app.include_router(dsh_skill_bundles.router)
 app.include_router(dsh_tool_gateway.public_router, prefix="/api")
 
+from app.product.enterprise_identity import with_enterprise_identity
 from app.product.extensions import get_product_extension
 
 from app.memory.routes import router as memory_router
 from app.memory import jobs as memory_jobs
 app.include_router(memory_router, prefix="/api")
 
-product_extension = get_product_extension()
+product_extension = with_enterprise_identity(
+    get_product_extension(), enabled=settings.MOVO_ENTERPRISE_IDENTITY_ENABLED,
+)
 for extension_router in product_extension.routers:
     app.include_router(extension_router, prefix="/api")
 
@@ -381,10 +382,6 @@ async def startup_event() -> None:
     await db.token_usage_logs.create_index("request_id", unique=True)
     await db.token_usage_logs.create_index("settlement_due", sparse=True)
     await _ensure_end_user_login_name_index(db)
-    if settings.MOVO_ENTERPRISE_IDENTITY_ENABLED:
-        from app.services.enterprise_identity import ensure_ad_binding_index
-
-        await ensure_ad_binding_index(db)
     await db.end_user_sessions.create_index([("token_id", 1)], unique=True)
     await db.end_user_sessions.create_index([("main_id", 1), ("user_id", 1), ("status", 1), ("expires_at", -1)])
     await db.end_user_sessions.create_index([("expires_at", 1)], expireAfterSeconds=0)
