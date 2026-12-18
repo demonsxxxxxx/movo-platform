@@ -205,11 +205,13 @@ test('native plugin stream uses its private DSH cookie and rejects unrelated str
     const access = new WebSocket(`ws://127.0.0.1:${outer.address().port}/api/remote.mux`)
     try {
       await once(access, 'open')
-      const frame = { type: 'open', streamId: '3', endpoint: 'remoteAccess/follow', payload: { args: {} } }
-      const reply = once(access, 'message', { signal: AbortSignal.timeout(3000) })
-      access.send(JSON.stringify(frame))
-      const [data] = await reply
-      assert.deepEqual(JSON.parse(String(data)), frame)
+      for (const [streamId, endpoint] of [['2', 'remoteAccess/follow'], ['3', 'sessionStatus/follow']]) {
+        const frame = { type: 'open', streamId, endpoint, payload: { args: {} } }
+        const reply = once(access, 'message', { signal: AbortSignal.timeout(3000) })
+        access.send(JSON.stringify(frame))
+        const [data] = await reply
+        assert.deepEqual(JSON.parse(String(data)), frame)
+      }
       const rejected = once(access, 'close', { signal: AbortSignal.timeout(3000) })
       access.send(JSON.stringify({ type: 'item', streamId: '3', value: {} }))
       await rejected
