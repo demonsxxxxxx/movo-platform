@@ -234,11 +234,13 @@ def test_connector_handoff_has_login_instance_scope_and_denies_revoked_credentia
             with pytest.raises(HTTPException) as wrong_user:
                 await service.launch(**{**launch_args, "user_id": "other-employee"}, login_session=session)
             assert wrong_user.value.status_code == 401
+            before_launch = int(time.time())
             ticket, _ = await service.launch(**launch_args, login_session=session)
             scope = coordinator.ensure_mcp_runtime.await_args.kwargs
             verified = service.tickets.verify(ticket)
             assert verified.mcp_isolation == scope["isolation_key"]
-            assert 0 < verified.expires_at - int(time.time()) <= 900
+            assert before_launch + 7200 <= verified.expires_at <= int(time.time()) + 7200
+            assert verified.expires_at <= int(scope["credential"]["expiresAt"])
             assert await service.runtime_for_ticket(verified) is runtime
             coordinator.find_mcp_runtime.assert_awaited_once_with(
                 tenant_id=verified.tenant_id, profile_version=verified.profile_version, isolation_key=verified.mcp_isolation,

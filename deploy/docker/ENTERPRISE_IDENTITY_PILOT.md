@@ -139,6 +139,11 @@ are bound to the installation, version, archive ID and digest automatically.
 For remote packages the binding uses the configured source and registry;
 use an uploaded archive when byte-for-byte verification is required.
 
+An AD-backed plugin page ticket lasts up to two hours, or until the current
+login expires, whichever comes first. Reopening the plugin issues a new ticket
+without extending the eight-hour sign-in or the company JWT. Other plugin
+pages retain the one-hour default.
+
 Chat API stores the JWT encrypted in the login session. Each
 plugin UI uses a separate runtime for that login. Each credential request
 rechecks the session, AD binding and current plugin access. Personal plugins,

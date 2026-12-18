@@ -33,6 +33,8 @@ class PluginUiTicket:
 
 
 class PluginUiTickets:
+    ENTERPRISE_LIFETIME_SECONDS = 2 * 60 * 60
+
     def __init__(self, secret: str, *, lifetime_seconds: int = 3600) -> None:
         if len(secret) < 32:
             raise ValueError("plugin UI signing secret must contain at least 32 characters")
@@ -41,11 +43,17 @@ class PluginUiTickets:
 
     def issue(self, *, tenant_id: str, user_id: str, plugin_id: str,
               plugin_version: str, profile_version: str,
-              kernel_session_id: str | None = None, mcp_isolation: str | None = None, max_age: int | None = None) -> str:
-        age = self.lifetime_seconds if max_age is None else min(self.lifetime_seconds, max_age)
+              kernel_session_id: str | None = None, mcp_isolation: str | None = None,
+              login_expires_at: int | None = None) -> str:
+        now = int(time.time())
+        expires_at = now + self.lifetime_seconds
+        if mcp_isolation:
+            if login_expires_at is None or login_expires_at <= now:
+                raise ValueError("missing or expired plugin login")
+            expires_at = min(now + self.ENTERPRISE_LIFETIME_SECONDS, login_expires_at)
         payload = {"t": tenant_id, "u": user_id, "p": plugin_id,
                    "v": plugin_version, "r": profile_version,
-                   "e": int(time.time()) + age}
+                   "e": expires_at}
         if kernel_session_id:
             payload["s"] = kernel_session_id
         if mcp_isolation:

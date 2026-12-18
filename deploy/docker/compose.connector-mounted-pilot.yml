@@ -6,6 +6,7 @@ services:
       - "${MOVO_PILOT_SOURCE_ROOT:?set the MOVO source root}/services/chat-api/app/api/endpoints/auth.py:/app/app/api/endpoints/auth.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT:?set the MOVO source root}/services/chat-api/app/api/endpoints/dsh_chat.py:/app/app/api/endpoints/dsh_chat.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/dsh_plugins.py:/app/app/api/endpoints/dsh_plugins.py:ro"
+      - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/dsh_plugin_ui.py:/app/app/api/endpoints/dsh_plugin_ui.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/enterprise_login.py:/app/app/api/endpoints/enterprise_login.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/api/endpoints/mcp_login_credential.py:/app/app/api/endpoints/mcp_login_credential.py:ro"
       - "${MOVO_PILOT_SOURCE_ROOT}/services/chat-api/app/core/config.py:/app/app/core/config.py:ro"

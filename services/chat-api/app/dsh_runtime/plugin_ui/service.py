@@ -88,12 +88,14 @@ class PluginUiService:
             selected_plugin_id=plugin_id,
         )
         isolation = None
-        max_age = None
+        login_expires_at = None
         settings = get_settings()
         if login_session and login_session.get("auth_source") == SESSION_SOURCE and authorized_plugin(settings, plugin):
             if (login_session.get("main_id"), login_session.get("user_id")) != (tenant_id, user_id):
                 raise HTTPException(401, "mcp_login_required")
-            isolation, credential, max_age = issue_runtime_credential(settings, login_session, plugin, profile.profile_version)
+            isolation, credential, _ = issue_runtime_credential(settings, login_session, plugin, profile.profile_version)
+            # Use the absolute login deadline: starting the plugin can take several seconds.
+            login_expires_at = int(credential["expiresAt"])
             try:
                 runtime = await self._coordinator.ensure_mcp_runtime(
                     tenant_id=tenant_id, profile_version=profile.profile_version, isolation_key=isolation, credential=credential,
@@ -137,12 +139,15 @@ class PluginUiService:
                    and bundle.get("enabled") and not bundle.get("error")
                    for bundle in active.get("bundles") or []):
             raise HTTPException(status_code=409, detail="plugin_ui_runtime_not_active")
-        ticket = self.tickets.issue(
-            tenant_id=tenant_id, user_id=user_id, plugin_id=plugin_id,
-            plugin_version=plugin["version"], profile_version=profile.profile_version,
-            kernel_session_id=kernel_session_id,
-            mcp_isolation=isolation, max_age=max_age,
-        )
+        try:
+            ticket = self.tickets.issue(
+                tenant_id=tenant_id, user_id=user_id, plugin_id=plugin_id,
+                plugin_version=plugin["version"], profile_version=profile.profile_version,
+                kernel_session_id=kernel_session_id,
+                mcp_isolation=isolation, login_expires_at=login_expires_at,
+            )
+        except ValueError as exc:
+            raise HTTPException(401, "mcp_login_required") from exc
         return ticket, kernel_session_id
 
     async def runtime_for_ticket(self, ticket: PluginUiTicket):
