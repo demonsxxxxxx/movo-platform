@@ -1,4 +1,7 @@
 export const PLUGIN_CLIENT_SERVICES = Object.freeze([
+  '@deepseek-ai/dsh-client-ui-react',
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-ui-primitives',
   '@deepseek-ai/dsh-client-ui-renderer',
   '@deepseek-ai/dsh-client-connection',
   '@deepseek-ai/dsh-host-authentication-token',

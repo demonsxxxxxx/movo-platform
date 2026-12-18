@@ -118,6 +118,10 @@ test('managed plugin activates only for its Runtime and preserves Session handof
       const match = html.match(/globalThis\["__DSH_BOOT__"\] = (.*?)<\/script>/s)
       assert.ok(match, 'official DSH boot manifest is present')
       const boot = JSON.parse(match[1])
+      for (const id of ['@deepseek-ai/dsh-client-ui-react', '@deepseek-ai/dsh-client-ui-slots', '@deepseek-ai/dsh-client-ui-primitives']) {
+        assert.ok(boot.entries.some(entry => entry.id === id), id)
+        assert.ok(boot.batches.some(batch => batch.entries.includes(id)), id)
+      }
       assert.ok(boot.entries.some(entry => entry.id === '@deepseek-ai/dsh-client-ui-renderer'))
       assert.ok(boot.entries.some(entry => entry.id === 'movo-dsh-test-bundle'))
       assert.ok(boot.entries.some(entry => entry.id === 'movo-plugin-client-shell'))
