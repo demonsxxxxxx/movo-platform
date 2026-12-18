@@ -337,7 +337,7 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
         let chunk: ReadableStreamReadResult<Uint8Array>
         try { chunk = await activeReader.read() }
         catch (error) { throw new SessionLiveReadFailure(error) }
-        if (chunk.done) break
+        if (chunk.done || stopped || reopenRequested) break
         if (chunk.value) buffer += decoder.decode(chunk.value, { stream: true })
         let newline = buffer.indexOf('\n')
         while (newline !== -1) {
@@ -374,6 +374,12 @@ export function startSessionLiveStream(options: SessionLiveStreamOptions): Sessi
           if (stopped) break
           if (reopenRequested) continue
           await waitBeforeRetry()
+          continue
+        }
+        // A fetch may resolve after its tab was hidden or a new stream took over.
+        if (stopped || reopenRequested) {
+          void response.body?.cancel().catch(() => undefined)
+          controller = null
           continue
         }
         notifyAuthExpiredFromResponse(response, Boolean(options.authToken))
