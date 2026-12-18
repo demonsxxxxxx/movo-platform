@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { Component } from 'vue'
+import { ref, watch, type Component } from 'vue'
 import type { UserProfile } from '../api/auth'
+import { loadEnterpriseLogin } from '../api/enterpriseLogin'
 import ProfileModal from './ProfileModal.vue'
 
-defineProps<{
+const props = defineProps<{
   loginModal: Component
   billingModal?: Component
   createOrganizationModal?: Component
@@ -16,6 +17,20 @@ defineProps<{
   profile: UserProfile | null
   canAccessBillingAdmin: boolean
 }>()
+
+const canChangePassword = ref(false)
+watch(() => props.profileOpen, async (open, _, onCleanup) => {
+  canChangePassword.value = false
+  if (!open) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const config = await loadEnterpriseLogin(controller.signal)
+    if (!controller.signal.aborted) canChangePassword.value = config.enabled === false
+  } catch {
+    if (!controller.signal.aborted) console.warn('[auth] Cannot determine password change availability')
+  }
+}, { immediate: true })
 
 const emit = defineEmits<{
   (event: 'close-login'): void
@@ -47,6 +62,7 @@ const emit = defineEmits<{
   />
   <ProfileModal
     :open="profileOpen"
+    :can-change-password="canChangePassword"
     :token="token"
     :profile="profile"
     @close="emit('close-profile')"

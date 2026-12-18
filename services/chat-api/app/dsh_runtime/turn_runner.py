@@ -8,6 +8,8 @@ from time import monotonic
 from typing import Any
 
 from app.core.config import get_settings
+from app.memory.turn import prepare_memory
+from app.memory.jobs import finish_memory
 from app.dsh_runtime.bindings import KernelBindingRepository
 from app.dsh_runtime.credential_lease import ActiveTurnCredentialLease
 from app.dsh_runtime.contracts import ContentBlock, SendMode, SendRequest, TemporalContext
@@ -23,6 +25,8 @@ from app.dsh_runtime.evidence_projection import (
     build_execution_evidence_event,
     project_execution_evidence,
 )
+from app.dsh_runtime.context_usage import capture_usage
+from app.dsh_runtime.profile.continuation import continuation_text
 from app.dsh_runtime.gateway import DshAgentKernelGateway
 from app.dsh_runtime.profile.service import RuntimeProfilePublisher
 from app.dsh_runtime.plugin_management.invocation import PluginInvocationRecorder
@@ -37,13 +41,14 @@ from app.dsh_runtime.image_input import image_content_blocks
 from app.dsh_runtime.personal_inputs import stage_personal_inputs
 from app.knowledge_references.admission import reference_prompt
 from app.services.mcp_turn_credential import McpTurnLogin, issue_turn_handoff
+from app.enterprise_capabilities.knowledge.usage_tracking import record_answer_usage
 
 
 logger = logging.getLogger(__name__)
 
 _KERNEL_TURN_CONTEXT_KEYS = frozenset({
     "knowledge_qa_enabled", "knowledge_base_ids", "images", "documents", "browser_resume",
-    "selected_writing_skill_id", "selected_skill_id",
+    "selected_writing_skill_id", "selected_skill_id", "product_execution",
 })
 
 
@@ -146,6 +151,7 @@ class DshTurnRunner:
             skipped_stale = 0
             # Refresh before the first model call so a long-lived Runtime uses
             # the current speaker-scoped credential for usage attribution.
+            await prepare_memory(binding, image_owner_user_id, text, message_id)
             await credential_lease.refresh_now()
             if turn_context:
                 documents = list(turn_context.get("documents") or [])
@@ -161,6 +167,7 @@ class DshTurnRunner:
                 list((turn_context or {}).get("images") or []),
                 user_id=image_owner_user_id or str(binding["user_id"]),
             )
+            prompt = await continuation_text(self._conversations, binding, message_id, text)
             delivery_prompt = turn_output_prompt(binding, message_id)
             references = reference_prompt((turn_context or {}).get("knowledge_references") or [])
             await self._gateway.send(
@@ -168,7 +175,7 @@ class DshTurnRunner:
                     session_id=str(binding["kernel_session_id"]),
                     request_id=request_id,
                     mode=SendMode.FOLLOWUP,
-                    content=[ContentBlock(type="text", data={"text": text if text.strip() == "/compact" else text + references + delivery_prompt}), *image_blocks],
+                    content=[ContentBlock(type="text", data={"text": text if text.strip() == "/compact" else prompt + references + delivery_prompt}), *image_blocks],
                     temporal_context=temporal_context,
                     turn_context=kernel_turn_context(turn_context),
                     mcp_turn=mcp_turn,
@@ -270,6 +277,10 @@ class DshTurnRunner:
             live_stream.finish()
             return "cancelled"
         except Exception as exc:
+            logger.exception(
+                "Failed to persist or deliver DSH turn events",
+                extra={"message_id": message_id, "last_native_cursor": last_native_cursor},
+            )
             await writer.abort()
             writer_aborted = True
             status = "failed"
@@ -296,6 +307,7 @@ class DshTurnRunner:
         try:
             if skipped_stale and not writer_aborted:
                 await self._advance_consumed_cursor(binding, message_id, last_native_cursor)
+            evidence_bundle = {}
             evidence_bundles: list[dict[str, Any]] = []
             if self._execution_evidence is not None:
                 evidence_bundle = await self._execution_evidence.load(
@@ -307,6 +319,7 @@ class DshTurnRunner:
                 public_evidence_bundle = project_execution_evidence(
                     evidence_bundle,
                     evidence_id=f"evidence-{message_id}",
+                    answer=assistant_text,
                 )
                 if public_evidence_bundle:
                     evidence_bundles.append(public_evidence_bundle)
@@ -322,6 +335,7 @@ class DshTurnRunner:
             side_history = await self._finish_side_events(message_id)
             history_events.extend(side_history)
             history_events.sort(key=lambda row: int(row.get("stream_seq") or 0))
+            await capture_usage(self._gateway, self._bindings, binding, message_id)
             suspension = browser_intervention if status == "completed" else None
             await self._finalizer.finalize(
                 binding=binding,
@@ -336,6 +350,10 @@ class DshTurnRunner:
                     evidence_bundles=list(evidence_bundles),
                 ),
             )
+            if not suspension and status in ("completed", "failed") and binding.get("active_turn"):
+                await finish_memory(binding, status)
+            if status == "completed" and evidence_bundle:
+                await record_answer_usage(str(binding["tenant_id"]), message_id, evidence_bundle, assistant_text)
         except Exception as exc:
             status = "failed"
             terminal_projection = await self._failure_projection(

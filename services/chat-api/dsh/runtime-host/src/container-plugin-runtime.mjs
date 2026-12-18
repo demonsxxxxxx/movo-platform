@@ -86,6 +86,8 @@ export class ContainerPluginRuntimePool {
         const policy = await managerRequest(this.managerUrl, this.managerToken, 'GET', '/v1/settings', undefined, 2000)
         return policy.plugin_idle_seconds * 1000
       },
+      canRetire: async entry => (await requestJson(entry, 'GET',
+        `/v1/runtimes/${entry.runtime.runtimeId}/idle`, undefined, AbortSignal.timeout(2500))).idle === true,
       onIdle: entry => this.dispose(entry.runtime.runtimeId),
     })
   }
@@ -151,10 +153,10 @@ export class ContainerPluginRuntimePool {
     }
   }
 
+  get idleMs() { return this.#reaper.idleMs }
+
   get(runtimeId) {
-    const entry = this.#byRuntime.get(runtimeId)
-    if (entry) this.#reaper.touch(entry)
-    return entry
+    return this.#byRuntime.get(runtimeId)
   }
   upgradeTarget(entry, path) {
     return { url: `ws://${entry.host}:${entry.port}${path}`,
@@ -162,15 +164,14 @@ export class ContainerPluginRuntimePool {
   }
   findByIsolation(isolationKey) {
     const entry = this.#byIsolation.get(isolationKey)
-    if (entry) this.#reaper.touch(entry)
     return entry?.runtime
   }
   inventory() { return [...this.#byRuntime.values()].map(entry => entry.runtime) }
 
-  async exportCompletedSeed(runtimeId, sessionId) {
+  async exportCompletedSeed(runtimeId, sessionId, side) {
     const entry = this.get(runtimeId)
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
-    const result = await this.#reaper.use(entry, () => requestJson(entry, 'POST', `/v1/runtimes/${runtimeId}/seed-export`, { sessionId }))
+    const result = await this.#reaper.use(entry, () => requestJson(entry, 'POST', `/v1/runtimes/${runtimeId}/seed-export`, { sessionId, side }))
     return result.seed
   }
 
@@ -223,7 +224,7 @@ export class ContainerPluginRuntimePool {
       headers['content-type'] = 'application/json; charset=utf-8'
       headers['content-length'] = String(body.length)
     }
-    await this.#reaper.use(entry, () => new Promise((resolveForward, rejectForward) => {
+    await this.#reaper.forward(entry, request, () => new Promise((resolveForward, rejectForward) => {
       const upstream = httpRequest({
         hostname: entry.host, port: entry.port, path: request.url, method: request.method,
         headers,
@@ -234,7 +235,7 @@ export class ContainerPluginRuntimePool {
         result.once('error', rejectForward)
       })
       upstream.once('error', error => { entry.unavailable?.(error); rejectForward(error) })
-      response.once('close', () => upstream.destroy())
+      response.once('close', () => { upstream.destroy(); resolveForward() })
       if (body === undefined) request.pipe(upstream)
       else upstream.end(body)
     }))
@@ -299,7 +300,7 @@ export class ContainerPluginRuntimePool {
         result.once('error', rejectRelay)
       })
       upstream.once('error', rejectRelay)
-      response.once('close', () => upstream.destroy())
+      response.once('close', () => { upstream.destroy(); resolveRelay() })
       request.pipe(upstream)
     }))
   }

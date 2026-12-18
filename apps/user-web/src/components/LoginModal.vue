@@ -22,7 +22,7 @@ const emit = defineEmits<{
 const initialCode = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('invite_code') || ''
 const registering = ref(Boolean(initialCode))
 const registeredUsername = ref('')
-const enterprise = ref<EnterpriseLoginConfig | null>(null)
+const enterprise = ref<EnterpriseLoginConfig | null>()
 const enterprisePending = ref(false)
 const enterpriseError = ref('')
 let discovery: AbortController | undefined
@@ -31,7 +31,7 @@ watch([() => props.open, () => props.signedIn], async ([open, signedIn], _, onCl
   if (!open) return
   const controller = new AbortController()
   discovery = controller
-  enterprise.value = null
+  enterprise.value = undefined
   enterpriseError.value = ''
   enterprisePending.value = false
   onCleanup(() => controller.abort())
@@ -41,7 +41,7 @@ watch([() => props.open, () => props.signedIn], async ([open, signedIn], _, onCl
     enterprise.value = config
     if (!signedIn && !capabilities.isDesktop && shouldAutomaticallySignInWithAd()) void signInWithAd()
   } catch {
-    if (!controller.signal.aborted) enterprise.value = { enabled: false, adLoginUrl: null }
+    if (!controller.signal.aborted) enterprise.value = null
   }
 }, { immediate: true })
 
@@ -98,11 +98,12 @@ function completeRegistration(username: string) {
         </button>
         <p class="mt-2 text-sm" :class="enterprisePending ? 'text-slate-500' : 'text-rose-600'" role="status">{{ enterprisePending ? t('login.enterprise_verifying') : enterprise.adLoginUrl ? enterpriseError : t('login.enterprise_unavailable') }}</p>
       </template>
-      <template v-else-if="enterprise">
+      <template v-else-if="enterprise !== undefined">
         <InvitationRegistrationForm v-if="registering" :initial-code="initialCode" @success="completeRegistration" />
         <div v-else-if="registeredUsername" class="mt-5 rounded-xl bg-green-50 px-4 py-3 text-sm text-green-800">{{ t('invite.success') }}</div>
         <PasswordLoginForm v-if="!registering"
           class="mt-6"
+          :sso-enabled="enterprise?.enabled === false"
           :suggested-username="registeredUsername || savedUsers[0]"
           @login-success="emit('login-success', $event)"
         />

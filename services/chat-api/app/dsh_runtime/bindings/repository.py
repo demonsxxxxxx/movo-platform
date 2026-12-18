@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from pymongo import ReturnDocument
+from .execution_lease import available as execution_available
 
 
 class BindingReplacementConflict(RuntimeError):
@@ -53,6 +54,7 @@ class KernelBindingRepository:
         execution_mode: str | None = None,
         worktree: bool = False,
         replaces_binding_id: str | None = None,
+        needs_history_reference: bool = False,
     ) -> dict[str, Any]:
         now = datetime.utcnow()
         if execution_location not in {"server", "desktop", "remote_sandbox"}:
@@ -61,11 +63,14 @@ class KernelBindingRepository:
             raise ValueError("server bindings cannot reference a local DSH workspace")
         if preset_id == "code" and execution_location == "server":
             raise ValueError("code preset requires desktop or remote_sandbox execution")
+        if preset_id == "askai-desktop-native" and execution_location != "desktop":
+            raise ValueError("askai-desktop-native preset requires desktop execution")
         replacement_claimed = False
         if replaces_binding_id:
             replaced = await self._collection.update_one(
                 {
                     "binding_id": replaces_binding_id,
+                    '$and': [execution_available(now)],
                     "tenant_id": tenant_id,
                     "conversation_id": conversation_id,
                     "current": True,
@@ -104,8 +109,10 @@ class KernelBindingRepository:
             "status": "idle",
             "current": True,
             "event_cursor": 0,
+            "context_usage": None,
             "active_turn": None,
             "replaces_binding_id": replaces_binding_id,
+            "needs_history_reference": needs_history_reference,
             "created_at": now,
             "updated_at": now,
         }
@@ -224,6 +231,7 @@ class KernelBindingRepository:
             {
                 "binding_id": binding_id,
                 "current": True,
+                '$and': [execution_available(now)],
                 "$or": [{"active_turn": None}, {"active_turn.status": {"$in": ["completed", "failed", "cancelled"]}}],
             },
             {
@@ -270,6 +278,7 @@ class KernelBindingRepository:
             {
                 "binding_id": binding_id,
                 "current": True,
+                '$and': [execution_available(now)],
                 "$or": [
                     {"active_turn": None},
                     {"active_turn.status": {"$in": ["completed", "failed", "cancelled"]}},
@@ -327,6 +336,12 @@ class KernelBindingRepository:
             {"$set": {"active_turn.credential_cancelled": True}},
         )
 
+    async def save_context_usage(self, binding_id: str, message_id: str, usage: dict) -> None:
+        await self._collection.update_one(
+            {"binding_id": binding_id, "current": True, "active_turn.message_id": message_id},
+            {"$set": {"context_usage": usage}},
+        )
+
     async def finish_turn(self, binding_id: str, *, message_id: str, status: str) -> bool:
         if status not in {"completed", "failed", "cancelled"}:
             raise ValueError(f"unsupported terminal turn status: {status}")
@@ -340,6 +355,7 @@ class KernelBindingRepository:
             {
                 "$set": {
                     "status": "idle" if status == "completed" else status,
+                    **({"needs_history_reference": False} if status == "completed" else {}),
                     "active_turn.status": status,
                     # T3: the terminal claim state, so the restart sweep's
                     # predicate {"claim_state": "running"} agrees with this

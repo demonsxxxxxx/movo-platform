@@ -1,4 +1,4 @@
-import { isAbsolute, normalize, sep } from 'node:path'
+import { isAbsolute, posix } from 'node:path'
 import { unzipSync } from 'fflate'
 
 import { pageSkillTextResource } from './skill-resource-reader.mjs'
@@ -7,9 +7,9 @@ const MAX_TEXT_BYTES = 1024 * 1024
 
 function safeRelativePath(value) {
   const raw = String(value ?? '').trim()
-  const normalized = normalize(raw)
+  const normalized = posix.normalize(raw)
   if (!raw || raw.includes('\0') || raw.includes('\\') || isAbsolute(raw) ||
-      normalized === '.' || normalized !== raw || normalized === '..' || normalized.startsWith(`..${sep}`)) {
+      normalized === '.' || normalized !== raw || normalized === '..' || normalized.startsWith('../')) {
     throw new Error('Skill resource path must be a non-empty package-relative path')
   }
   return raw

@@ -1,3 +1,4 @@
+import { withDesktopArtifacts } from './desktop-plugin-artifacts.mjs'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
@@ -6,6 +7,7 @@ import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 import { pluginUserHome } from './plugin-user-home.mjs'
+import { RuntimeIdleReaper } from './runtime-idle-reaper.mjs'
 import { SharedOperation } from './shared-operation.mjs'
 import { turnTargets } from './enterprise-mcp-turn.mjs'
 import { readJson, sendJson } from './http-utils.mjs'
@@ -18,6 +20,7 @@ export function pluginChildEnvironment(token, home) {
     'PATH', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT',
     'TEMP', 'TMP', 'TMPDIR', 'NODE_ENV', 'DSH_TELEMETRY_DISABLED',
     'MOVO_DSH_SESSION_IDLE_SECONDS',
+    'MOVO_RUNTIME_EXTENSION_MODULE',
   ]
   const env = Object.fromEntries(names.filter(name => process.env[name] !== undefined)
     .map(name => [name, process.env[name]]))
@@ -92,13 +95,19 @@ function requestJson(port, token, method, path, body, signal) {
 
 export class IsolatedPluginRuntimePool {
   #creation = new SharedOperation()
+  #reaper = new RuntimeIdleReaper({
+    idleMs: 900_000,
+    canRetire: async entry => entry.turns.size === 0 && (await requestJson(entry.port, entry.token, 'GET',
+      `/v1/runtimes/${entry.runtime.runtimeId}/idle`, undefined, AbortSignal.timeout(2500))).idle === true,
+    onIdle: entry => this.dispose(entry.runtime.runtimeId),
+  })
   #byRuntime = new Map()
   #byIsolation = new Map()
 
   constructor(storageRoot) { this.storageRoot = storageRoot }
 
   async create(body) {
-    return this.#creation.run(body.isolationKey, () => this.#create(body))
+    return this.#creation.run(body.isolationKey, () => withDesktopArtifacts(this.storageRoot, body, () => this.#create(body)))
   }
 
   async #create(body) {
@@ -127,11 +136,13 @@ export class IsolatedPluginRuntimePool {
         }, Math.max(0, expiry - Date.now()))
         entry.expiry.unref()
       }
+      this.#reaper.add(entry)
       child.once('exit', () => {
+        this.#reaper.delete(entry)
         clearTimeout(entry.expiry)
         for (const turn of entry.turns.values()) this.#closeTurn(turn)
         this.#byRuntime.delete(runtime.runtimeId)
-        this.#byIsolation.delete(body.isolationKey)
+        if (this.#byIsolation.get(body.isolationKey) === entry) this.#byIsolation.delete(body.isolationKey)
       })
       return runtime
     } catch (error) {
@@ -148,23 +159,24 @@ export class IsolatedPluginRuntimePool {
   findByIsolation(isolationKey) { return this.#byIsolation.get(isolationKey)?.runtime }
   inventory() { return [...this.#byRuntime.values()].map(entry => entry.runtime) }
 
-  async exportCompletedSeed(runtimeId, sessionId) {
+  async exportCompletedSeed(runtimeId, sessionId, side) {
     const entry = this.get(runtimeId)
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
-    const result = await requestJson(entry.port, entry.token, 'POST',
-      `/v1/runtimes/${runtimeId}/seed-export`, { sessionId })
+    const result = await this.#reaper.use(entry, () => requestJson(entry.port, entry.token, 'POST',
+      `/v1/runtimes/${runtimeId}/seed-export`, { sessionId, side }))
     return result.seed
   }
 
   async createSession(entry, body) {
-    return await requestJson(entry.port, entry.token, 'POST',
-      `/v1/runtimes/${entry.runtime.runtimeId}/trusted-session`, body)
+    return await this.#reaper.use(entry, () => requestJson(entry.port, entry.token, 'POST',
+      `/v1/runtimes/${entry.runtime.runtimeId}/trusted-session`, body))
   }
 
   async forwardTurn(entry, sessionId, request, response) {
     const path = `/v1/runtimes/${entry.runtime.runtimeId}/sessions/${encodeURIComponent(sessionId)}/send`
     const { mcpTurn, mcpTurnRoute: _unused, ...body } = await readJson(request)
-    if (!mcpTurn) return sendJson(response, 202, await requestJson(entry.port, entry.token, 'POST', path, body))
+    const send = payload => this.#reaper.use(entry, () => requestJson(entry.port, entry.token, 'POST', path, payload))
+    if (!mcpTurn) return sendJson(response, 202, await send(body))
     if (mcpTurn.parentRuntimeId !== entry.runtime.runtimeId || mcpTurn.parentSessionId !== sessionId) {
       throw new Error('Connector turn does not match the chat Runtime and Session')
     }
@@ -176,7 +188,7 @@ export class IsolatedPluginRuntimePool {
       Math.max(0, mcpTurn.targets[0].expiresAt * 1000 - Date.now()))
     turn.expiry.unref()
     try {
-      sendJson(response, 202, await requestJson(entry.port, entry.token, 'POST', path, {
+      sendJson(response, 202, await send({
         ...body, mcpTurnRoute: [...targets.keys()],
       }))
     } catch (error) {
@@ -239,9 +251,9 @@ export class IsolatedPluginRuntimePool {
       }
       signal.throwIfAborted()
       const child = this.get(target.runtime.runtimeId)
-      const result = await requestJson(child.port, child.token, 'POST',
+      const result = await this.#reaper.use(child, () => requestJson(child.port, child.token, 'POST',
         `/v1/runtimes/${child.runtime.runtimeId}/sessions/${target.sessionId}/connector-tool`,
-        { name: message.name, args: message.args }, signal)
+        { name: message.name, args: message.args }, signal))
       signal.throwIfAborted()
       reply({ result: result.value })
     }).catch(() => reply({ failed: true })).finally(() => turn.calls.delete(message.id))
@@ -249,7 +261,7 @@ export class IsolatedPluginRuntimePool {
 
   async forward(entry, request, response) {
     const target = new URL(request.url, `http://127.0.0.1:${entry.port}`)
-    await new Promise((resolveForward, rejectForward) => {
+    await this.#reaper.forward(entry, request, () => new Promise((resolveForward, rejectForward) => {
       let finished = false
       const finish = error => {
         if (finished) return
@@ -269,12 +281,13 @@ export class IsolatedPluginRuntimePool {
       upstream.once('error', finish)
       response.once('close', () => { upstream.destroy(); finish() })
       request.pipe(upstream)
-    })
+    }))
   }
 
   async dispose(runtimeId, { purge = false } = {}) {
     const entry = this.#byRuntime.get(runtimeId)
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
+    this.#reaper.delete(entry)
     this.#byRuntime.delete(runtimeId)
     this.#byIsolation.delete(entry.runtime.isolationKey)
     clearTimeout(entry.expiry)
@@ -284,6 +297,7 @@ export class IsolatedPluginRuntimePool {
   }
 
   async disposeAll() {
+    this.#reaper.stop()
     await this.#creation.drain()
     await Promise.allSettled([...this.#byRuntime.keys()].map(runtimeId => this.dispose(runtimeId)))
   }

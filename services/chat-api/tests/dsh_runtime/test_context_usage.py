@@ -60,3 +60,16 @@ def test_context_usage_restores_the_session_as_a_probe_without_holding_its_write
         "available": True, "usedTokens": 456, "modelInstanceId": "",
     }
     coordinator.restore.assert_awaited_once_with(binding, probe=True)
+
+
+def test_empty_snapshot_does_not_wake_a_new_session():
+    binding = {"binding_id": "current", "kernel_session_id": "kernel-session", "context_usage": None}
+    coordinator = SimpleNamespace(restore=AsyncMock())
+    gateway = SimpleNamespace(context_usage=AsyncMock())
+    reader = ContextUsageReader(
+        bindings=SimpleNamespace(current=AsyncMock(return_value=binding)), coordinator=coordinator, gateway=gateway,
+    )
+    usage = asyncio.run(reader.read("session", tenant_id="tenant", user_id="user"))
+    assert usage["available"] is False
+    coordinator.restore.assert_not_called()
+    gateway.context_usage.assert_not_called()

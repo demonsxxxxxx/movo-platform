@@ -4,16 +4,19 @@ import type Token from 'markdown-it/lib/token.mjs'
 import AssistantSvgBlock from './AssistantSvgBlock.vue'
 import { installAssistantSvgBlocks } from './assistantSvgMarkdown'
 import AssistantVisualBlock from './AssistantVisualBlock.vue'
+import AssistantDiagram from './charts/AssistantDiagram.vue'
+import { diagramFencePending } from './charts/diagramFence'
 import { parseVisualBlock } from './assistantVisualBlocks'
-import { normalizeAssistantContent, sanitizeMermaid, workspaceFileReference } from '../../utils/assistantMarkdown'
+import { normalizeAssistantContent, workspaceFileReference } from '../../utils/assistantMarkdown'
 import { t } from '../../composables/i18n'
+import { citationReference } from '../../features/execution-v3/domain/evidenceCitations'
 import { highlightAssistantCode } from '../../utils/assistantCodeHighlight'
 
 const parser = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false })
 installAssistantSvgBlocks(parser)
 parser.validateLink = value => Boolean(safeUrl(value)) || value.startsWith('sandbox:/') || !/^[a-z][a-z0-9+.-]*:/i.test(value)
 const allowedTags = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'em', 'strong', 's'])
-type RenderOptions = { fileReferences: boolean; artifactPaths: Record<string, string>; readOnlySnapshot: boolean }
+type RenderOptions = { fileReferences: boolean; artifactPaths: Record<string, string>; readOnlySnapshot: boolean; streaming: boolean; sourceLines: string[] }
 
 function highlightedCode(source: string, language: string): VNodeChild[] {
   const highlighted = highlightAssistantCode(source, language)
@@ -65,6 +68,11 @@ function inline(tokens: Token[], props: RenderOptions): VNodeChild[] {
       const tag = token.type === 'link_open' ? 'a' : token.tag
       if (tag === 'a') {
         const target = token.attrGet('href') || ''
+        const citation = props.readOnlySnapshot ? null : citationReference(target)
+        if (citation) {
+          stack.push({ tag: 'button', attrs: { type: 'button', 'data-knowledge-citation': citation, class: 'inline-flex rounded bg-blue-50 px-1 text-xs font-medium text-blue-600', 'aria-label': t('evidence.open_source') }, children: [] })
+          continue
+        }
         const href = props.readOnlySnapshot ? null : safeUrl(target)
         const artifact = !props.readOnlySnapshot && Object.prototype.hasOwnProperty.call(props.artifactPaths, target) ? props.artifactPaths[target] : null
         stack.push({ tag: href ? 'a' : artifact ? 'button' : 'span', attrs: href ? { href, target: '_blank', rel: 'noopener noreferrer nofollow' } : artifact ? { type: 'button', 'data-artifact-path': artifact } : {}, children: [] })
@@ -101,12 +109,11 @@ function renderTokens(tokens: Token[], props: RenderOptions): VNodeChild[] {
         const block = parseVisualBlock(token.content, currentHeading)
         if (block) { append(h(AssistantVisualBlock, { block })); continue }
       }
-      if (language === 'mermaid' && !props.readOnlySnapshot) {
-        const source = sanitizeMermaid(token.content)
-        append(h('div', { class: 'mermaid', 'data-raw': encodeURIComponent(source) }, source))
+      if (!props.readOnlySnapshot && (language === 'mermaid' || language === 'echarts' || language === 'chart')) {
+        const closingLine = props.sourceLines[(token.map?.[1] || 0) - 1] || ''
+        append(h(AssistantDiagram, { key: `diagram-${token.map?.[0]}`, kind: language, source: token.content, pending: diagramFencePending(token.markup, closingLine, props.streaming) }))
         continue
       }
-      if (language === 'chart' && !props.readOnlySnapshot) { append(h('div', { class: 'chart-container', style: 'height:360px' }, [h('canvas', { class: 'chart-block', 'data-chart': encodeURIComponent(token.content) })])); continue }
       const source = token.content.replace(/\n$/, '')
       append(h('div', { class: 'assistant-code-block' }, [
         h('div', { class: 'assistant-code-header' }, [h('span', { class: 'assistant-code-language' }, language.toUpperCase()), h('button', { class: 'assistant-code-copy', type: 'button', 'aria-label': t('chat.copy_code'), title: t('chat.copy_code') }, [
@@ -143,11 +150,15 @@ export default defineComponent({
   name: 'AssistantMarkdownTree',
   props: {
     content: { type: String, required: true },
+    streaming: { type: Boolean, default: false },
     fileReferences: { type: Boolean, default: false },
     readOnlySnapshot: { type: Boolean, default: false },
     artifactPaths: { type: Object as PropType<Record<string, string>>, default: () => ({}) },
   },
   setup(props) {
-    return () => h('div', { class: 'assistant-markdown-tree' }, renderTokens(parser.parse(normalizeAssistantContent(props.content), {}), props))
+    return () => {
+      const source = normalizeAssistantContent(props.content)
+      return h('div', { class: 'assistant-markdown-tree' }, renderTokens(parser.parse(source, {}), { ...props, sourceLines: source.split('\n') }))
+    }
   },
 })

@@ -1,3 +1,4 @@
+import { readCompletedHistory } from './movo-session-handoff.mjs'
 import { requiresIsolatedRuntime, usesEnterpriseHost } from './runtime-placement.mjs'
 import { DEFERRED_PLUGIN_PREFIX, invokeDeferredTool } from './deferred-plugin-tools.mjs'
 import { createServer } from 'node:http'
@@ -9,6 +10,7 @@ import { RuntimeManager } from './runtime-manager.mjs'
 import { IsolatedPluginRuntimePool } from './isolated-plugin-runtime.mjs'
 import { ContainerPluginRuntimePool } from './container-plugin-runtime.mjs'
 import { admitSessionBody } from './session-admission.mjs'
+import { handleCuaRuntimeRoute } from './desktop-native/cua-http-routes.mjs'
 import { PluginArchiveMaterializer } from './plugin-archive-materializer.mjs'
 import { PluginHistoryMaterializer } from './plugin-history-materializer.mjs'
 import { proxyPluginUiSocket, rejectUpgrade } from './plugin-ui-websocket.mjs'
@@ -33,13 +35,16 @@ export class RuntimeHttpServer {
     this.host = host
     this.port = port
     this.authToken = authToken
-    this.#manager = new RuntimeManager({ storageRoot })
     this.#isolated = process.env.MOVO_SANDBOX_MANAGER_URL
       ? new ContainerPluginRuntimePool({
           managerUrl: process.env.MOVO_SANDBOX_MANAGER_URL,
           managerToken: process.env.MOVO_SANDBOX_MANAGER_TOKEN,
         })
       : new IsolatedPluginRuntimePool(storageRoot)
+    this.#manager = new RuntimeManager({
+      storageRoot, idleMs: this.#isolated.idleMs,
+      readIdleMs: this.#isolated instanceof ContainerPluginRuntimePool ? () => this.#isolated.idleMs : undefined,
+    })
     this.#pluginArchives = new PluginArchiveMaterializer(storageRoot)
     this.#pluginHistory = new PluginHistoryMaterializer(storageRoot)
     const idleSeconds = process.env.MOVO_DSH_SESSION_IDLE_SECONDS === undefined ||
@@ -256,7 +261,8 @@ export class RuntimeHttpServer {
     const runtimeId = parts[2]
     const isolated = this.#isolated.get(runtimeId)
     if (isolated !== undefined) {
-      if (isolated.runtime?.isolationKey.startsWith(MCP_TURN_PREFIX)) {
+      if (isolated.runtime?.isolationKey.startsWith(MCP_TURN_PREFIX) ||
+          ['trusted-session', 'seed-export'].includes(parts[3])) {
         return sendJson(response, 404, { error: { code: 'not_found' } })
       }
       if (request.method === 'DELETE' && parts.length === 3) {
@@ -290,7 +296,15 @@ export class RuntimeHttpServer {
       await this.#manager.dispose(runtimeId, { purge: query.get('purge') === '1' })
       return sendJson(response, 200, { disposed: true })
     }
-    const runtime = this.#manager.get(runtimeId)
+    return this.#manager.handle(runtimeId, request,
+      runtime => this.#dispatchRuntime(runtime, request, response, parts, query))
+  }
+
+  async #dispatchRuntime(runtime, request, response, parts, query) {
+    const { runtimeId } = runtime
+    if (request.method === 'GET' && parts.length === 4 && parts[3] === 'idle') {
+      return sendJson(response, 200, { idle: await runtime.canRetire() })
+    }
     if (request.method === 'GET' && parts.length === 3) return sendJson(response, 200, this.#manager.describe(runtime))
     if (runtime.isolationKey.startsWith(MCP_TURN_PREFIX) && !(
       request.method === 'POST' && ((parts[3] === 'trusted-session' && parts.length === 4) ||
@@ -321,13 +335,16 @@ export class RuntimeHttpServer {
     }
     if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && request.method === 'POST' &&
         parts[3] === 'seed-export' && parts.length === 4) {
-      const { sessionId } = await readJson(request)
-      return sendJson(response, 200, { seed: await runtime.exportCompletedSeed(sessionId) })
+      const { sessionId, side } = await readJson(request)
+      return sendJson(response, 200, { seed: await runtime.exportCompletedSeed(sessionId, side) })
     }
     if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && request.method === 'POST' &&
         parts[3] === 'trusted-session' && parts.length === 4) {
       const body = await admitSessionBody(await readJson(request), this.#manager, { trusted: true })
       return sendJson(response, 201, await runtime.createSession(body))
+    }
+    if (parts[3] === 'cua') {
+      return await handleCuaRuntimeRoute(request, response, runtime, parts.slice(4))
     }
     if (parts[3] === 'workspaces') {
       if (request.method === 'GET' && parts.length === 4) {
@@ -363,13 +380,22 @@ export class RuntimeHttpServer {
         const signal = AbortSignal.any([closed.signal, AbortSignal.timeout(120_000)])
         return sendJson(response, 200, { value: await runtime.callConnectorTool(sessionId, name, args, signal) })
       }
+      if(request.method==='POST'&&parts[5]==='governed-tool'&&parts.length===6){
+        const {name,args,permitId}=await readJson(request)
+        if(typeof permitId!=='string'||!/^[a-f0-9]{64}$/.test(permitId))throw new Error('Invalid governance permit')
+        const controller=new AbortController()
+        response.once('close',()=>controller.abort())
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(120_000)])
+        return sendJson(response,200,{value:await runtime.executeGovernedTool(sessionId,name,args,signal,permitId)})
+      }
       if (request.method === 'POST' && parts[5] === 'deferred-tool' && parts.length === 6 &&
           process.env.MOVO_DSH_PLUGIN_CHILD === '1' && runtime.isolationKey.startsWith(DEFERRED_PLUGIN_PREFIX)) {
         const controller = new AbortController()
         response.once('close', () => controller.abort())
-        const { name, args, operation } = await readJson(request)
+        const { name, args, operation, governancePermitId = '' } = await readJson(request)
+        if(governancePermitId&&!/^[a-f0-9]{64}$/.test(governancePermitId))throw new Error('Invalid governance permit')
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)])
-        return sendJson(response, 200, { value: await runtime.callDeferredTool(sessionId, name, args, signal, operation) })
+        return sendJson(response, 200, { value: await runtime.callDeferredTool(sessionId, name, args, signal, operation, governancePermitId) })
       }
       if (request.method === 'GET' && parts.length === 5) return sendJson(response, 200, await runtime.describeLiveSession(sessionId))
       if (request.method === 'GET' && parts[5] === 'context' && parts.length === 6) {
@@ -385,7 +411,7 @@ export class RuntimeHttpServer {
       }
       if (request.method === 'POST' && parts[5] === 'resume') {
         const body = await readJson(request)
-        return sendJson(response, 200, await runtime.resumeSession(sessionId, body.cursorFloor ?? 0))
+        return sendJson(response, 200, await runtime.resumeSession(sessionId, body.cursorFloor ?? 0, body.executionHost))
       }
       if (request.method === 'POST' && parts[5] === 'send') {
         const { sessionId: _unused, mcpTurnRoute, ...body } = await readJson(request)
@@ -442,7 +468,14 @@ export class RuntimeHttpServer {
           'x-accel-buffering': 'no',
         })
         for (const event of subscription.replay) writeEvent(event)
-        const heartbeat = setInterval(() => response.write('\n'), 2_000)
+        const heartbeat = setInterval(() => {
+          if (this.#manager.findByIsolation(runtime.isolationKey) !== runtime) {
+            clearInterval(heartbeat)
+            response.end()
+            return
+          }
+          response.write('\n')
+        }, 2_000)
         const cleanup = () => {
           clearInterval(heartbeat)
           subscription.unsubscribe()
@@ -494,9 +527,10 @@ export class RuntimeHttpServer {
 
   #seedSource() {
     return {
-      exportCompletedSeed: async (runtimeId, sessionId) => this.#isolated.get(runtimeId)
-        ? await this.#isolated.exportCompletedSeed(runtimeId, sessionId)
-        : await this.#manager.exportCompletedSeed(runtimeId, sessionId),
+      readCompletedHistory: (key, id, preset) => readCompletedHistory(this.#manager.storageRoot, key, id, preset),
+      exportCompletedSeed: async (runtimeId, sessionId, side) => this.#isolated.get(runtimeId)
+        ? await this.#isolated.exportCompletedSeed(runtimeId, sessionId, side)
+        : await this.#manager.exportCompletedSeed(runtimeId, sessionId, side),
     }
   }
 }

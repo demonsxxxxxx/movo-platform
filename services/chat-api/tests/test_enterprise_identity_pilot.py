@@ -378,6 +378,22 @@ def test_flag_tenant_employee_binding_and_native_user_session(pilot):
     assert client.post("/auth/enterprise/login/user", headers=headers).status_code == 403
 
 
+def test_directory_login_cannot_rotate_linked_local_password(pilot):
+    client, _, db, *_ = pilot
+    data = client.post("/auth/enterprise/login/user", headers=company_header()).json()["data"]
+    db.end_user_sessions.find_one.return_value = {"_id": ObjectId(), **db.end_user_sessions.insert_one.await_args.args[0]}
+    db.end_users.update_one.assert_awaited_once()
+    assert set(db.end_users.update_one.await_args.args[1]["$set"]) == {"last_login_at", "updated_at"}
+    db.end_users.update_one.reset_mock()
+    response = client.post(
+        "/auth/password/change", headers={"Authorization": f"Bearer {data['token']}"},
+        json={"currentPassword": "old-password", "newPassword": "new-password"},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "enterprise_directory_read_only"
+    db.end_users.update_one.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_user_session_rechecks_exact_binding(pilot):
     client, _, db, _, binding_id = pilot

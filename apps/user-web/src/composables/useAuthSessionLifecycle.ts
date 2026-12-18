@@ -2,7 +2,7 @@ import type { Ref } from 'vue'
 import { logoutWithToken, type UserProfile } from '../api/auth'
 import { skipAutomaticAdSignIn } from '../api/enterpriseLogin'
 import type { SessionSummary } from '../api/sessions'
-import { capabilities, getAgentStatus, getSettings, stopAgent, updateSettings } from '../platform'
+import { capabilities, getSettings, updateSettings } from '../platform'
 import { clearDesktopAuthSession } from './desktop/desktopAuthSession'
 
 export function useAuthSessionLifecycle(options: {
@@ -52,7 +52,7 @@ export function useAuthSessionLifecycle(options: {
     options.resetChat()
     options.closeSessionSearch()
     if (capabilities.isDesktop) {
-      void clearDesktopAuthSession({ getSettings, updateSettings, getAgentStatus, stopAgent }).catch(error => {
+      void clearDesktopAuthSession({ getSettings, updateSettings }).catch(error => {
         console.warn('[desktop] failed to clear persisted authentication', error)
       })
     }
