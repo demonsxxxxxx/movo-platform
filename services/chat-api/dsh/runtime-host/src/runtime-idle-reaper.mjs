@@ -33,6 +33,18 @@ export class RuntimeIdleReaper {
 
   touch(entry) { entry.lastUsedAt = Date.now() }
 
+  // Each open plugin iframe owns one remote.mux connection. Its transport
+  // closes on both normal dismissal and disconnect, including failed upgrades.
+  trackPluginPage(entry, socket) {
+    if (entry.retiring) return false
+    entry.inFlight += 1
+    socket.once('close', () => {
+      entry.inFlight -= 1
+      this.touch(entry)
+    })
+    return true
+  }
+
   async forward(entry, request, action) {
     // An open event stream is a passive listener. Agent state protects actual work.
     if (request.method === 'GET' && /\/event-stream(?:\?|$)/.test(request.url)) {

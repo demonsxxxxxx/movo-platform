@@ -6,6 +6,8 @@ Reading conversation history does not request a runtime or a container. A new tu
 
 The sandbox settings page controls the resident container idle period. The default is 900 seconds. Zero disables both idle and pressure-based retirement of managed runtimes. At capacity, the host can retire a confirmed idle runtime after 60 seconds. Read-only polling and event listeners do not reset the timer. Active turns, jobs, pending questions, approvals and compaction block retirement. A failed probe leaves the runtime in place.
 
+A plugin page keeps its runtime in use while its WebSocket is connected. After the last page disconnects, the idle period starts. Enterprise credential polling rechecks authorization without extending that period or updating the user's last activity. Login expiry and logout still take precedence.
+
 Outside the sandbox manager, local runtime processes use a 15-minute idle period. A supervisor owns the timer for each child. Child processes never independently retire a runtime.
 
 ## Skill environments and optional spare containers

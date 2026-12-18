@@ -302,12 +302,14 @@ async def test_enterprise_plugins_follow_the_effective_installation_without_conf
     session = {"token_id": "session", "auth_source": "enterprise-ad", "main_id": "tenant", "user_id": "employee",
                "mcp_company_credential": mcp_credential.seal_company_jwt(cfg, "session", "synthetic"),
                "expires_at": datetime.fromtimestamp(time.time() + 300, timezone.utc)}
-    monkeypatch.setattr(mcp_credential, "resolve_session_by_id", AsyncMock(return_value={"main_id": "tenant", "session": session}))
+    resolve_login = AsyncMock(return_value={"main_id": "tenant", "session": session})
+    monkeypatch.setattr(mcp_credential, "resolve_session_by_id", resolve_login)
     catalog = AsyncMock(return_value=[plugin])
     monkeypatch.setattr(MongoPluginCatalog, "list_enabled", catalog)
     runtime, handoff, _ = mcp_credential.issue_runtime_credential(cfg, session, plugin, "profile")
     assert handoff["expiresAt"] == str(int(session["expires_at"].timestamp()))
     assert await mcp_credential.redeem_runtime_credential(cfg, handoff["grant"], runtime) == "synthetic"
+    resolve_login.assert_awaited_once_with("session", record_activity=False)
     catalog.assert_awaited_once_with("tenant", "employee")
     for changes in ({"user_id": "other"}, {"main_id": "other"}, {"token_id": "other-login"},
                     {"mcp_company_credential": None}, {"expires_at": datetime.fromtimestamp(1, timezone.utc)}):

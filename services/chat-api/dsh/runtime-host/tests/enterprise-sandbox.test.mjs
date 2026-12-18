@@ -98,6 +98,8 @@ test('lease relay isolates UI, chat and active tool credentials and cancels in-f
   try {
     const { runtimeId: ui } = await pool.create({ ...base, isolationKey, mcpLogin: credential(isolationKey) })
     chat = (await pool.create({ ...base, isolationKey: 'chat' })).runtimeId
+    const uiEntry = pool.get(ui)
+    uiEntry.lastUsedAt = 1
     assert.equal((await redeem(ui, scope, chat)).status, 401)
     assert.equal((await redeem(chat, scope)).status, 403)
     assert.equal((await redeem(ui, { ...scope, tool: name })).status, 403)
@@ -107,6 +109,7 @@ test('lease relay isolates UI, chat and active tool credentials and cancels in-f
     assert.equal(first.headers.get('cache-control'), 'no-store')
     assert.equal((await first.json()).access_token, 'fixture-1')
     assert.equal((await (await redeem(ui, scope)).json()).access_token, 'fixture-2')
+    assert.equal(uiEntry.lastUsedAt, 1, 'neither denied nor successful credential polls renew the UI lease')
     const mcpTurn = { parentRuntimeId: chat, parentSessionId: 'session', targets: [credential(turnKey, chat)] }
     const sentResult = await post('/send', { requestId, mcpTurn, mcpTurnRoute: ['untrusted'] })
     assert.equal(sentResult.status, 202)
