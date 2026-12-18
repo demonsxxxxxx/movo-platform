@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
@@ -36,7 +37,7 @@ async def launch(request: Request, ticket: str):
         "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
     })
     scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",", 1)[0].strip()
-    response.set_cookie(_COOKIE, ticket, max_age=_service().tickets.lifetime_seconds,
+    response.set_cookie(_COOKIE, ticket, max_age=max(0, grant.expires_at - int(time.time())),
                         httponly=True, secure=scheme == "https", samesite="strict")
     return response
 

@@ -8,14 +8,15 @@ from typing import Any
 
 def image_document(asset: dict[str, Any]) -> dict[str, Any]:
     filename = PurePosixPath(asset["object_path"]).name
+    kind = PurePosixPath(filename).suffix.lstrip(".").lower() or "image"
     return {
-        "type": PurePosixPath(filename).suffix.lstrip(".").lower() or "image",
+        "type": kind,
         "filename": filename,
         "title": asset["alt_text"],
         "url": asset["image_url"],
         "object_path": asset["object_path"],
         "image_model_id": str(asset.get("image_model_id") or ""),
-        "content_type": mimetypes.guess_type(filename)[0] or "image/png",
+        "content_type": "image/webp" if kind == "webp" else mimetypes.guess_type(filename)[0] or "image/png",
     }
 
 

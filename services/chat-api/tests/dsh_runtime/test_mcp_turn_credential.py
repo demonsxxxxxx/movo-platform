@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+import pytest
 from bson import ObjectId
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -38,7 +39,8 @@ class Database(dict):
     __getattr__ = dict.__getitem__
 
 
-def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_authorized():
+@pytest.mark.parametrize("placement", ["legacy", "enterprise-host"])
+def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_authorized(monkeypatch, placement):
     digest = "a" * 64
     cfg = SimpleNamespace(MOVO_ENTERPRISE_IDENTITY_ENABLED=True, MOVO_ENTERPRISE_MCP_POC_ENABLED=False,
                           END_USER_AUTH_SECRET="fixture-key" * 4,
@@ -76,7 +78,26 @@ def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_autho
     assert service.issue_turn_handoff(cfg, login, binding, mixed, request, message) is None
     profile.plugins.append(other)
     profile.tools.append(SimpleNamespace(name="conflict"))
+    if placement == "enterprise-host":
+        monkeypatch.setenv("MOVO_SANDBOX_MANAGER_URL", "http://sandbox-manager")
+        personal = {**other, "name": "personal", "source_scope": "personal", "installation_id": "personal-id",
+                    "tool_names": ["private", "ambiguous"], "session_tools": ["private", "ambiguous"]}
+        other["tool_names"].extend(["ambiguous", "duplicate", "missing"])
+        other["session_tools"].extend(["ambiguous", "duplicate", "missing"])
+        for plugin in (approved, other, personal):
+            plugin["deferred_tool_contracts"] = [
+                {"name": name, "description": name, "schema": {}} for name in plugin["tool_names"] if name != "missing"
+            ]
+        other["deferred_tool_contracts"].append({"name": "duplicate", "description": "duplicate", "schema": {}})
+        profile.deferred_plugins = [approved, other, personal]
+        profile.plugins = []
+        assert service.issue_turn_handoff(cfg, login, binding, profile, request, message) is None
+        profile.runtime_placement = placement
+        mixed = SimpleNamespace(**{**vars(profile), "plugins": [approved]})
+        assert service.issue_turn_handoff(cfg, login, binding, mixed, request, message) is None
     handoff, second = service.issue_turn_handoff(cfg, login, binding, profile, request, message)["targets"]
+    assert handoff["tools"] == sorted([LIST, INVOKE])
+    assert handoff["expiresAt"] == login.expires_at
     assert second["tools"] == ["people"]
     assert handoff["isolationKey"] != second["isolationKey"]
     assert "fixture-company-token" not in str(handoff)
@@ -128,6 +149,9 @@ def test_callback_is_reusable_only_while_the_original_speaker_and_turn_are_autho
         active["request_id"] = f"turn-{uuid4()}"
         assert redeem().status_code == 403
         active["request_id"] = request
+        session["enterprise_binding_id"] = "rebound"
+        assert redeem().status_code == 401
+        session["enterprise_binding_id"] = "identity"
         session["status"] = "revoked"
         assert redeem().status_code == 401
         session["status"] = "active"

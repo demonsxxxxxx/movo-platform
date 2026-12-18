@@ -1,10 +1,15 @@
+import { approvedTarget, bindExecutionHost, requireLocalHistory, resumeSelection, validateSelection } from './desktop-native/execution-host.mjs'
+import { capabilityTools } from './official-host/ptc-registry.mjs'
+import { validateHandoffTarget } from './official-host/compaction-config.mjs'
+import { selectCurrentModel } from './movo-session-handoff.mjs'
 import { executePluginInvocation } from './deferred-plugin-execution.mjs'
 import { registerDeferredSkillResources } from './deferred-skill-resources.mjs'
 import { registerDeferredTools } from './deferred-plugin-tools.mjs'
 import { registerDeferredSkills } from './deferred-plugin-skills.mjs'
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
+import { sideSeed, resetSideControls } from './side-session.mjs'
+import { buildForkSeed } from '@deepseek-ai/dsh-session'
 import { requireEnterprisePreset, usesEnterpriseHost } from './runtime-placement.mjs'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { chmod, mkdir } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -29,6 +34,11 @@ import { globalPluginCapabilities, sessionPluginCapabilities } from './official-
 import { compatibleSessionEvents } from './official-host/event-compat.mjs'
 import { LiveAssistantStream } from './official-host/live-assistant-stream.mjs'
 import { ASKAI_ENTERPRISE_PRESET_ID } from './official-host/overlay.mjs'
+import { ASKAI_DESKTOP_NATIVE_PRESET_ID } from './desktop-native/desktop-native-preset.mjs'
+import {
+  ensureDesktopSessionSandboxDir,
+  usesDesktopPermissionGovernance,
+} from './desktop-native/session-policy-helper.mjs'
 import { currentPermissionPreset, normalizePersistedPreset } from './official-host/api-compat.mjs'
 import { OfficialSessionComposer, enterpriseToolNames } from './official-host/session-composer.mjs'
 import {
@@ -38,7 +48,7 @@ import {
 } from './official-host/session-state.mjs'
 import { capabilityToolContracts, modelToolContracts } from './official-host/tool-contract-inventory.mjs'
 import { DshWorkspaceService } from './workspace-service.mjs'
-import { cancelSessionWork } from './session-cancellation.mjs'
+import { cancelSessionWork, waitForTurnToSettle } from './session-cancellation.mjs'
 import { DesktopApprovalBroker } from './desktop-approval-broker.mjs'
 import { CodeApprovalReviewer } from './code-approval-reviewer.mjs'
 import { UserQuestionBroker } from './user-question-broker.mjs'
@@ -50,13 +60,15 @@ import { registerSkillResourceTool } from './skill-resource-tool.mjs'
 import { validConversationSpaceKey } from './personal-space.mjs'
 import { resolvePluginCommand, requireCurrentCommand } from './plugin-command-selection.mjs'
 import { installIsolatedExecutionAdmission } from './isolated-execution-admission.mjs'
+import { installProductRuntimeExtension } from './product-runtime-extension.mjs'
 import { NativePluginWeb } from './native-plugin-web.mjs'
 import { migrateLegacyHostStorage } from './plugin-user-home.mjs'
 import { NativeCompactionCommand } from './native-compaction-command.mjs'
 import { readContextUsage } from './official-host/context-usage.mjs'
-import { ConnectorTurnRelay } from './connector-turn-relay.mjs'
+import { ConnectorTurnRelay, SandboxTurnRelay } from './connector-turn-relay.mjs'
+import { boundTurnTargets, MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
+import { sandboxRelayUrl } from './enterprise-mcp-login.mjs'
 import { SharedOperation } from './shared-operation.mjs'
-import { MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export class KernelRuntime {
   #ctx
@@ -95,12 +107,16 @@ export class KernelRuntime {
   #connectorHook
   #connectorTurns = new Map()
 
-  constructor({ runtimeId, isolationKey, profileVersion, storageRoot, modelProfile, invokeDeferredTool, enterpriseAuth }) {
+  #productExtension
+
+  constructor({ runtimeId, isolationKey, profileVersion, storageRoot, modelProfile, desktopNative, invokeDeferredTool, enterpriseAuth }) {
     this.#invokeDeferredTool = invokeDeferredTool
     this.#enterpriseAuth = enterpriseAuth
     this.runtimeId = runtimeId
     this.isolationKey = isolationKey
     this.profileVersion = profileVersion
+    this.desktopNative = desktopNative
+    this.sshTarget = usesEnterpriseHost(modelProfile) ? undefined : approvedTarget(isolationKey)
     this.modelProfile = modelProfile === undefined ? undefined : Object.freeze(structuredClone(modelProfile))
     this.#skillInvocations = new SkillInvocationTracker(this.modelProfile?.skillProfile)
     const storageKey = createHash('sha256').update(isolationKey).digest('hex')
@@ -119,6 +135,9 @@ export class KernelRuntime {
       plugins: this.modelProfile?.plugins,
       pluginModelName: this.modelProfile?.modelName,
       enterpriseAuth: this.#enterpriseAuth,
+      desktopNative: this.desktopNative,
+      desktopCode: this.isolationKey.startsWith('desktop:') && !usesEnterpriseHost(this.modelProfile),
+      sshTarget: this.sshTarget,
     })
     const ctx = await this.#composition.start()
     if (this.#composition.unavailablePlugins.length > 0) {
@@ -128,26 +147,28 @@ export class KernelRuntime {
         plugins: this.#composition.availablePlugins,
       })
     }
-    this.#isolationAdmissionDispose = installIsolatedExecutionAdmission(ctx, {
-      bridgeTools: this.modelProfile?.toolProfile?.tools?.filter(tool =>
-        !this.modelProfile?.toolProfile?.nativeReplacements?.includes(tool.name)).map(tool => tool.name) ?? [],
-    })
     this.#ctx = ctx
-    if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && process.connected && !this.#enterpriseAuth &&
+    if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && (process.connected || sandboxRelayUrl('enterprise-turn')) && !this.#enterpriseAuth &&
         this.modelProfile?.plugins?.length && this.modelProfile.plugins.every(p => p.source_scope === 'organization')) {
-      this.#connectorRelay = new ConnectorTurnRelay()
+      this.#connectorRelay = process.connected ? new ConnectorTurnRelay() : new SandboxTurnRelay()
       this.#connectorHook = ctx.on('tools/execute', async (exec, next) => {
         const turn = this.#connectorTurns.get(exec.agent?.id)
-        if (!turn?.definitions.has(exec.name)) return next()
+        if (!turn?.definitions?.has(exec.name)) return next()
         const scope = scopeOf(exec.agent.ctx)
-        if (ctx.tools.executable(exec.name, scope, exec.toolSet) !== turn.definitions.get(exec.name) ||
-            ctx.tools.executable(exec.name, scope) !== turn.definitions.get(exec.name)) {
+        if (exec.definition !== turn.definitions.get(exec.name) ||
+            ctx.tools.get(exec.name, scope) !== exec.definition) {
           throw new Error('Connector tool is no longer admitted in this Session')
         }
         return this.#connectorRelay.call(exec.agent.id, turn.requestId, exec.name, exec.arguments,
           AbortSignal.any([exec.signal, turn.stop.signal, AbortSignal.timeout(150_000)]))
       }, { global: true })
     }
+    // A relayed tool acquires its execution permit in the dedicated child.
+    this.#isolationAdmissionDispose = installIsolatedExecutionAdmission(ctx, {
+      bridgeTools: this.modelProfile?.toolProfile?.tools?.filter(tool =>
+        !this.modelProfile?.toolProfile?.nativeReplacements?.includes(tool.name)).map(tool => tool.name) ?? [],
+    })
+    this.#productExtension = await installProductRuntimeExtension(ctx, {getModelProfile:()=>this.modelProfile,createUserMessage})
     this.#nativePluginWeb = new NativePluginWeb(ctx, this.modelProfile?.plugins)
     this.#managedPlugins = new ManagedPluginBridge(ctx)
     this.#temporalContext.install(ctx)
@@ -195,12 +216,7 @@ export class KernelRuntime {
         profileVersion: this.profileVersion,
       }, { skillInvocations: this.#skillInvocations })
     }
-    const invokeDeferred = this.#invokeDeferredTool && ((plugin, name, args, exec) =>
-      this.#invokeDeferredTool(plugin, name, args, {
-        signal: exec.signal, operation: exec.operation,
-        context: this.deferredInvocationContext(exec.agent),
-        modelProfile: this.modelProfile,
-      }))
+    const invokeDeferred = this.#invokeDeferredTool && this.#invokePlugin.bind(this)
     this.#deferredSkillDispose = registerDeferredSkills(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
     this.#deferredResourceDispose = registerDeferredSkillResources(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
     this.#deferredToolDispose = registerDeferredTools(ctx, this.modelProfile?.deferredPlugins, invokeDeferred)
@@ -240,7 +256,7 @@ export class KernelRuntime {
 
   async createSession({
     sessionId, cwd, workspaceId, personalConversationKey, presetId = ASKAI_ENTERPRISE_PRESET_ID,
-    permissionPreset, approvalReviewer, approvalPolicy, seed, parentSessionId,
+    permissionPreset, approvalReviewer, approvalPolicy, seed, parentSessionId, side, executionHost,
   }) {
     this.#assertStarted()
     if (this.#handles.has(sessionId)) throw new Error(`session already live: ${sessionId}`)
@@ -256,9 +272,14 @@ export class KernelRuntime {
     const workspace = workspaceId === undefined
       ? undefined
       : (await this.#workspaces.get(workspaceId, { requireAvailable: true })).workspace
+    if (presetId === ASKAI_DESKTOP_NATIVE_PRESET_ID && workspace === undefined && cwd === undefined) {
+      cwd = await ensureDesktopSessionSandboxDir(this.storageRoot, sessionId)
+    }
     const composition = await this.#sessionComposer.prepare(presetId, {
       hasWorkspace: workspace !== undefined || cwd !== undefined,
     })
+    requireLocalHistory(seed)
+    const remote = executionHost === undefined ? undefined : validateSelection(this.sshTarget, executionHost, presetId)
     const lineage = sessionCreationLineage(seed, parentSessionId)
     const handle = await this.#ctx.agents.create({
       sessionId: SessionId(sessionId),
@@ -267,6 +288,7 @@ export class KernelRuntime {
         agentPreset: composition.presetId,
         ...(personalConversationKey ? { personalConversationKey } : {}),
         ...lineage.meta,
+        ...(side ? { origin: 'side' } : {}),
       },
       ...lineage.options,
       agentOptions: this.#agentOptions(),
@@ -274,12 +296,19 @@ export class KernelRuntime {
     })
     this.#handles.set(sessionId, handle)
     try {
-      if (presetId === 'code') {
+      if (side) resetSideControls(this.#ctx, handle.agent, seed)
+      if (seed) {
+        const target = this.#agentOptions()
+        await validateHandoffTarget(this.#ctx, handle.agent, target)
+        selectCurrentModel(handle.agent, target)
+      }
+      if (usesDesktopPermissionGovernance(presetId)) {
         const policy = codePermissionPolicy({ permissionPreset, approvalReviewer, approvalPolicy })
         this.#ctx.permissionPresets.set(handle.agent.session, policy.permissionPreset)
         setApprovalPolicy(handle.agent.session, policy.approvalPolicy)
         this.#desktopApprovals.setReviewer(sessionId, policy.approvalReviewer)
       } else if (permissionPreset !== undefined) this.#ctx.permissionPresets.set(handle.agent.session, permissionPreset)
+      if (remote) await bindExecutionHost(this.#ctx, handle.agent.session, remote)
       if (workspace !== undefined) await this.#workspaces.attachSession(workspace.id, sessionId)
       return await this.describeSession(handle.agent)
     } catch (error) {
@@ -289,10 +318,22 @@ export class KernelRuntime {
     }
   }
 
-  async exportCompletedSeed(sessionId) {
+  async exportCompletedSeed(sessionId, side) {
     const agent = this.#requireAgent(sessionId)
+    if (side === true) return sideSeed(agent.session)
     await agent.whenIdle()
     return structuredClone(liveSessionEvents(agent.session))
+  }
+
+  #invokePlugin(plugin, name, args, { agent, signal, operation, governancePermitId }) {
+    const turn = this.#connectorTurns.get(agent.id)
+    const target = operation === undefined || operation === 'tool' ? turn?.targets?.get(name) : undefined
+    if (target && target.plugin !== plugin) throw new Error('Connector tool owner changed')
+    return this.#invokeDeferredTool(plugin, name, args, {
+      signal: target ? AbortSignal.any([signal, turn.stop.signal]) : signal,
+      operation, governancePermitId, target,
+      context: this.deferredInvocationContext(agent), modelProfile: this.modelProfile,
+    })
   }
 
   deferredInvocationContext(agent) {
@@ -308,14 +349,14 @@ export class KernelRuntime {
     }
   }
 
-  async resumeSession(sessionId, cursorFloor = 0) {
+  async resumeSession(sessionId, cursorFloor = 0, executionHost) {
     if (!Number.isSafeInteger(cursorFloor) || cursorFloor < 0) throw new TypeError('cursor floor must be a nonnegative safe integer')
-    const result = await this.#resuming.run(sessionId, () => this.#resumeSession(sessionId, cursorFloor))
+    const result = await this.#resuming.run(sessionId, () => this.#resumeSession(sessionId, cursorFloor, executionHost))
     this.#journal.ensureCursorFloor(sessionId, cursorFloor)
     return result
   }
 
-  async #resumeSession(sessionId, cursorFloor = 0) {
+  async #resumeSession(sessionId, cursorFloor = 0, executionHost) {
     this.#assertStarted()
     if (!Number.isSafeInteger(cursorFloor) || cursorFloor < 0) throw new TypeError('invalid cursor floor')
     const live = this.#handles.get(sessionId)
@@ -324,6 +365,7 @@ export class KernelRuntime {
       return await this.describeSession(live.agent)
     }
     const persisted = await this.#sessionComposer.persistedIdentity(sessionId)
+    const remote = resumeSelection(persisted.events, this.sshTarget, executionHost, persisted.presetId)
     if (usesEnterpriseHost(this.modelProfile)) requireEnterprisePreset(persisted.presetId)
     const composition = await this.#sessionComposer.prepare(persisted.presetId, {
       hasWorkspace: Boolean(persisted.cwd),
@@ -333,6 +375,10 @@ export class KernelRuntime {
       agentOptions: this.#agentOptions(),
       setup: composition.setup,
     })
+    if (remote) {
+      try { await bindExecutionHost(this.#ctx, handle.agent.session, remote) }
+      catch (error) { await handle.dispose(); throw error }
+    }
     this.#handles.set(sessionId, handle)
     const commands = new Set()
     this.#journal.resetFromEvents(
@@ -345,11 +391,11 @@ export class KernelRuntime {
   }
 
   async send({ sessionId, requestId, mode, content, temporalContext, turnContext, permissionPreset, approvalReviewer,
-    approvalPolicy, mcpTurnRoute }) {
+    approvalPolicy, mcpTurnRoute, mcpTurn }) {
     const agent = this.#requireAgent(sessionId)
     if (this.#compactionCommand.isActive(sessionId)) throw new Error('Session has an active compaction command')
     if (this.#compactionCommand.accepts(content)) return this.#compactionCommand.start(this.#ctx, agent)
-    if (agent.session?.header?.agentPreset === 'code' && (permissionPreset !== undefined || approvalReviewer !== undefined || approvalPolicy !== undefined)) {
+    if (usesDesktopPermissionGovernance(agent.session?.header?.agentPreset) && (permissionPreset !== undefined || approvalReviewer !== undefined || approvalPolicy !== undefined)) {
       const policy = codePermissionPolicy({ permissionPreset, approvalReviewer, approvalPolicy })
       this.#ctx.permissionPresets.set(agent.session, policy.permissionPreset)
       this.#ctx.approval.setPolicy(agent, policy.approvalPolicy)
@@ -360,6 +406,12 @@ export class KernelRuntime {
     }
     this.#temporalContext.update(sessionId, temporalContext)
     const resolvedTurnContext = resolveSkillTurnContext(this.modelProfile, turnContext)
+    const productExecution=resolvedTurnContext.context.product_execution
+    delete resolvedTurnContext.context.product_execution
+    if(productExecution){
+      if(!this.#productExtension?.prepareTurn)throw new Error('Runtime governance extension is unavailable')
+      this.#productExtension.prepareTurn(agent,productExecution)
+    }
     if (resolvedTurnContext.selectedSkill?.sourceScope === 'plugin') {
       const selected = resolvedTurnContext.selectedSkill
       const current = (await this.#ctx.skills.list({
@@ -393,15 +445,27 @@ export class KernelRuntime {
       source: { kind: 'user' },
     })
     let connectorTurn
-    if (mcpTurnRoute !== undefined) {
-      if (!this.#connectorRelay || !Array.isArray(mcpTurnRoute) || mode === 'steer' ||
-          agent.session.header.agentPreset !== ASKAI_ENTERPRISE_PRESET_ID || agent.session.header.cwd ||
-          this.#connectorTurns.has(sessionId)) {
+    if (mcpTurnRoute !== undefined || mcpTurn !== undefined) {
+      const { agentPreset, cwd } = agent.session.header
+      // DSH 0.3 stores cwd but drops custom fields from the persisted header.
+      const personalConversationKey = cwd && basename(cwd)
+      const personal = this.#connectorRelay instanceof SandboxTurnRelay && process.env.MOVO_PERSONAL_SPACE_ROOT &&
+        validConversationSpaceKey(personalConversationKey) && cwd === join(process.env.MOVO_PERSONAL_SPACE_ROOT, 'conversations', personalConversationKey)
+      if (mode === 'steer' || agentPreset !== ASKAI_ENTERPRISE_PRESET_ID || (cwd && !personal) || this.#connectorTurns.has(sessionId)) {
         throw new Error('Connector turn is unavailable for this Session')
       }
-      const definitions = new Map(mcpTurnRoute
-        .map(name => [name, this.#ctx.tools.executable(name)]).filter(([, definition]) => definition))
-      connectorTurn = { requestId, definitions, stop: new AbortController() }
+      if (mcpTurn !== undefined) {
+        if (mcpTurnRoute !== undefined || !this.#invokeDeferredTool || !usesEnterpriseHost(this.modelProfile)) {
+          throw new Error('Invalid deferred Connector turn')
+        }
+        const targets = boundTurnTargets(mcpTurn, requestId, this.runtimeId, sessionId, this.modelProfile)
+        connectorTurn = { requestId, targets, stop: new AbortController() }
+      } else {
+        if (!this.#connectorRelay || !Array.isArray(mcpTurnRoute)) throw new Error('Invalid Connector route')
+        const definitions = new Map(mcpTurnRoute
+          .map(name => [name, this.#ctx.tools.get(name)]).filter(([, definition]) => definition))
+        connectorTurn = { requestId, definitions, stop: new AbortController() }
+      }
       this.#connectorTurns.set(sessionId, connectorTurn)
     }
     try {
@@ -423,7 +487,7 @@ export class KernelRuntime {
     if (!turn || this.#connectorTurns.get(sessionId) !== turn) return
     this.#connectorTurns.delete(sessionId)
     turn.stop.abort()
-    this.#connectorRelay.end(sessionId, turn.requestId)
+    this.#connectorRelay?.end(sessionId, turn.requestId)
   }
 
   async executePluginCommand(sessionId, selectedId, line) {
@@ -459,6 +523,16 @@ export class KernelRuntime {
     this.#endConnectorTurn(sessionId)
     await this.#compactionCommand.cancel(sessionId)
     return await cancelSessionWork(this.#ctx, agent, cause)
+  }
+
+  async canRetire() {
+    const busy = () => [...this.#handles].some(([id, { agent }]) =>
+      agent.status !== 'idle' || this.#compactionCommand.isActive(id) ||
+      this.pendingApprovals(id).length || this.pendingQuestions(id).length ||
+      this.#ctx.jobs.list(agent.id).some(job => ['running', 'stopping'].includes(job.status)))
+    if (busy()) return false
+    const settled = await Promise.all([...this.#handles.values()].map(({ agent }) => waitForTurnToSettle(agent, 1500)))
+    return settled.every(Boolean) && !busy()
   }
 
   pendingApprovals(sessionId) {
@@ -526,9 +600,11 @@ export class KernelRuntime {
       presetId: normalizePersistedPreset(agent.session.header.agentPreset),
       seedLength: inheritedEventCount(agent.session),
       workspaceId: workspace === undefined ? null : String(workspace.id),
+      ...(this.sshTarget ? { executionHost: this.#ctx.toolExecHosts.selectionOf(agent.session) ?? null } : {}),
+      workingDirectory: agent.session.header.cwd ?? null,
       permissionPreset: currentPermissionPreset(this.#ctx.permissionPresets, agent.session),
       modelTools: assembly.tools.map(tool => tool.name),
-      capabilityTools: this.#ctx.tools.schemas(scopeOf(agent.ctx)).map(tool => tool.name),
+      capabilityTools: capabilityTools(this.#ctx.tools, scopeOf(agent.ctx)).map(tool => tool.name),
     }
   }
 
@@ -568,7 +644,7 @@ export class KernelRuntime {
     const assembly = await this.#ctx.systemPrompt.assemble(assembleContextFor(agent))
     return {
       modelTools: modelToolContracts(assembly.tools),
-      capabilityTools: capabilityToolContracts(this.#ctx.tools.schemas(scopeOf(agent.ctx))),
+      capabilityTools: capabilityToolContracts(capabilityTools(this.#ctx.tools, scopeOf(agent.ctx))),
     }
   }
 
@@ -606,22 +682,39 @@ export class KernelRuntime {
     return {
       ...(await this.#managedPlugins.list()),
       dshVersion: this.#composition.inventory().dshVersion,
-      globalTools: this.#ctx.tools.schemas().map(tool => tool.name),
+      globalTools: this.#ctx.tools.getAll().map(tool => tool.name),
       ...(await globalPluginCapabilities(this.#ctx)),
     }
   }
 
-  async callDeferredTool(sessionId, name, args, signal, operation = "tool") {
-    return executePluginInvocation(this.#ctx, this.#requireAgent(sessionId),
+  async callDeferredTool(sessionId, name, args, signal, operation = "tool", governancePermitId = '') {
+    const execute=()=>executePluginInvocation(this.#ctx, this.#requireAgent(sessionId),
       this.modelProfile?.plugins, name, args, signal, operation)
+    if(governancePermitId){
+      if(!this.#productExtension?.runApproved)throw new Error('Runtime governance extension is unavailable')
+      return this.#productExtension.runApproved(governancePermitId,execute)
+    }
+    return execute()
   }
 
-  async callConnectorTool(sessionId, name, args, signal) {
+  async executeGovernedTool(sessionId,name,args,signal,permitId) {
+    if(!this.#productExtension?.runApproved)throw new Error('Runtime governance extension is unavailable')
+    const agent=this.#requireAgent(sessionId)
+    return this.#productExtension.runApproved(permitId,async()=>{
+      const deferred=(this.modelProfile?.deferredPlugins??[]).filter(plugin=>plugin.tool_names?.includes(name))
+      if(deferred.length===1&&this.#invokeDeferredTool)return this.#invokePlugin(deferred[0],name,args,{
+        signal,agent,operation:'tool',governancePermitId:permitId})
+      return executePluginInvocation(this.#ctx,agent,this.modelProfile?.plugins,name,args,signal,'tool')
+    })
+  }
+
+  async callConnectorTool(sessionId, name, args, signal, deferred = false, governancePermitId) {
     const agent = this.#requireAgent(sessionId)
     const plugin = this.modelProfile?.plugins?.[0]
     if (!this.#enterpriseAuth?.execute || !plugin?.tool_names?.includes(name) ||
-        !this.#ctx.tools.executable(name, scopeOf(agent.ctx))) throw new Error('Connector tool is not available')
+        !this.#ctx.tools.get(name, scopeOf(agent.ctx))) throw new Error('Connector tool is not available')
     return this.#enterpriseAuth.execute(name, signal, async () => {
+      if (deferred) return this.callDeferredTool(sessionId, name, args, signal, 'tool', governancePermitId)
       const { results } = await this.#ctx.tools.execute({ agent, signal, calls: [{
         type: 'tool-call', id: `mcp-${randomUUID()}`, name, arguments: JSON.stringify(args),
       }] })
@@ -645,6 +738,26 @@ export class KernelRuntime {
     }
   }
 
+  cuaAccessService() {
+    this.#assertStarted()
+    return this.#ctx.get('cuaAccess')
+  }
+
+  hasComputerUseProvider() {
+    this.#assertStarted()
+    return Boolean(this.#ctx.get('computerUse')?.providerName)
+  }
+
+  computerUseProviderName() {
+    this.#assertStarted()
+    return this.#ctx.get('computerUse')?.providerName ?? null
+  }
+
+  isPtcPersistent() {
+    this.#assertStarted()
+    return this.#ctx.get('ptcRuntime')?.retainsState === true
+  }
+
   async dispose() {
     await this.#resuming.drain()
     this.#deferredToolDispose?.()
@@ -663,7 +776,8 @@ export class KernelRuntime {
     this.#userQuestions?.dispose()
     this.#isolationAdmissionDispose?.()
     this.#connectorHook?.()
-    this.#connectorRelay?.dispose()
+    this.#connectorRelay?.dispose?.()
+    this.#productExtension?.dispose?.()
     this.#toolBridge?.dispose()
     this.#webSearchDispose?.()
     this.#skillResourceToolDispose?.()

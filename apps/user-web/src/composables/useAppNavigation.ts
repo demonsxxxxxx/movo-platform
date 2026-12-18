@@ -3,7 +3,7 @@ import { entryVisibilityReady, viewEntryVisible } from './useEntryVisibility'
 import { t } from './i18n'
 
 export type AppView = 'chat' | 'skills' | 'plugins' | 'tools' | 'knowledge'
-  | 'skill-config' | 'composite-editor' | 'token-usage' | 'scheduled-tasks' | 'desktop-history'
+  | 'team-spaces' | 'skill-config' | 'composite-editor' | 'token-usage' | 'scheduled-tasks' | 'inbox' | 'desktop-history'
 
 export const desktopHistoryPath = '/desktop-history'
 
@@ -18,8 +18,10 @@ export function resolveViewFromPath(pathname: string, search = ''): AppView {
   if (path === '/plugins') return 'plugins'
   if (path === '/tools') return 'tools'
   if (path === '/knowledge') return 'knowledge'
+  if (path === '/team-spaces') return 'team-spaces'
   if (path === '/scheduled-tasks') return 'scheduled-tasks'
   if (path === desktopHistoryPath || (path === '/' && new URLSearchParams(search).has('desktop-turn'))) return 'desktop-history'
+  if (path === '/inbox') return 'inbox'
   return 'chat'
 }
 
@@ -27,8 +29,10 @@ function routePathForView(view: AppView): string {
   if (view === 'token-usage') return '/usage'
   if (view === 'tools') return '/tools'
   if (view === 'knowledge') return '/knowledge'
+  if (view === 'team-spaces') return '/team-spaces'
   if (view === 'scheduled-tasks') return '/scheduled-tasks'
   if (view === 'desktop-history') return desktopHistoryPath
+  if (view === 'inbox') return '/inbox'
   if (view === 'skills' || view === 'skill-config' || view === 'composite-editor') return '/skills'
   if (view === 'plugins') return '/plugins'
   return '/'

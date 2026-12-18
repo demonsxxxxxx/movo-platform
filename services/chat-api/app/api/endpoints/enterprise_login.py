@@ -5,12 +5,16 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from app.api.endpoints.auth import _create_admin_token, _create_session
 from app.core.config import get_settings
-from app.core.db import get_db
+from app.product.extension_api import (
+    ADMIN_SESSION_COLLECTION,
+    _create_admin_token,
+    _create_session,
+    _is_valid_tenant_main_id,
+    get_db,
+    load_tenant_candidates,
+)
 from app.services.end_user_session import extract_bearer_token
-from app.services.mcp_login_credential import mcp_login_enabled
-from app.services.end_user_tenant_access import load_tenant_candidates
 from app.services.enterprise_identity import (
     SESSION_SOURCE,
     SESSION_TTL_SECONDS,
@@ -21,6 +25,7 @@ from app.services.enterprise_identity import (
     refresh_admin_projection,
     resolve_ad_employee,
 )
+from app.services.mcp_login_credential import mcp_login_enabled
 
 router = APIRouter(prefix="/auth/enterprise")
 
@@ -45,7 +50,7 @@ async def enterprise_login(target: Literal["user", "admin"], request: Request, r
         raise HTTPException(401, "enterprise_identity_denied")
     main_id = settings.MOVO_ENTERPRISE_MAIN_ID
     if (
-        not main_id or main_id == "default"
+        not _is_valid_tenant_main_id(main_id)
         or len(settings.END_USER_AUTH_SECRET.encode()) < 32
         or (target == "admin" and len(settings.ASKAI_ADMIN_JWT_SECRET.encode()) < 32)
     ):
@@ -63,16 +68,16 @@ async def enterprise_login(target: Literal["user", "admin"], request: Request, r
     except IdentityUnavailable:
         raise HTTPException(503, "enterprise_login_unavailable") from None
 
-    candidates = await load_tenant_candidates(db, [user]) if target == "user" else []
+    binding = {
+        "auth_source": SESSION_SOURCE, "enterprise_work_id": identity.work_id,
+        "enterprise_binding_id": user["enterprise_binding_id"],
+    }
     # The company token authenticates this sign-in; MOVO owns the resulting session lifetime.
     ttl = SESSION_TTL_SECONDS
     if target == "user":
         return {"data": await _create_session(
-            user, candidates, max_age=ttl, company_jwt=token if mcp_login_enabled(settings) else None,
-            enterprise_claim={
-                "auth_source": SESSION_SOURCE, "enterprise_work_id": identity.work_id,
-                "enterprise_binding_id": user["enterprise_binding_id"],
-            },
+            user, await load_tenant_candidates(db, [user]), max_age=ttl, enterprise_claim=binding,
+            company_jwt=token if mcp_login_enabled(settings) else None,
         )}
 
     if not identity.is_admin or not account:
@@ -82,10 +87,9 @@ async def enterprise_login(target: Literal["user", "admin"], request: Request, r
         "username": account["username"], "main_id": main_id, "role_name": account["role_name"],
         "org_name": account["org_name"],
     }, settings.ASKAI_ADMIN_JWT_SECRET, ttl)
-    await db.admin_sessions.insert_one({
+    await db[ADMIN_SESSION_COLLECTION].insert_one({
         "session_id": session_id, "username": account["username"], "main_id": main_id,
-        "auth_source": SESSION_SOURCE, "enterprise_work_id": identity.work_id,
-        "enterprise_binding_id": user["enterprise_binding_id"],
+        **binding,
         "enterprise_user_id": str(user["_id"]), "enterprise_revision": account["enterprise_revision"],
         "status": "active", "created_at": now, "updated_at": now,
         "expires_at": datetime.fromtimestamp(expiry, tz=timezone.utc),

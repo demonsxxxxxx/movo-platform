@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ExecutionItemV3 } from '../domain/model'
-import { commandStatusLabelKey, groupToolCapability, toolActionLabelKey, toolCallSummary, toolName } from '../domain/repeatedToolCalls'
+import { commandStatusLabelKey, groupToolCapability, toolActionLabelKey, toolCallSummary, toolDisplayName } from '../domain/repeatedToolCalls'
 import { t } from '../../../composables/i18n'
-import { localizedInternalToolLabel } from '../domain/internalToolLabels'
+import { localizedKnownInternalToolLabel } from '../domain/internalToolLabels'
 import { desktopToolSummary } from '../stores/desktopTranscriptExecution'
 import type { ExecutionStateV3 } from '../domain/model'
+import { failureMessageKey } from '../domain/failureMessage'
 import ActivityIcon from './ActivityIcon.vue'
 import ToolErrorDetails from './ToolErrorDetails.vue'
 
@@ -15,7 +16,8 @@ const isRunning = computed(() => props.statusItems.some(item => item.status === 
 const showsProgress = computed(() => isRunning.value)
 const activeTool = computed(() => [...props.items].reverse().find(item => item.status === 'running'))
 const groupIconCategory = computed(() => groupToolCapability(props.items))
-const localizedToolName = (item: ExecutionItemV3) => localizedInternalToolLabel(item.payload?.name, toolName(item))
+const explicitToolName = (item: ExecutionItemV3) => localizedKnownInternalToolLabel(item.payload?.name, item.payload.desktopSummary ? item.payload.name : toolDisplayName(item))
+const localizedToolName = (item: ExecutionItemV3) => explicitToolName(item) || t(toolActionLabelKey(item))
 function activityName(item: ExecutionItemV3) {
   const commandLabel = item.payload.desktopSummary ? null : commandStatusLabelKey(item)
   return commandLabel ? t(commandLabel) : localizedToolName(item)
@@ -26,8 +28,16 @@ const label = computed(() => {
   if (summary && toolActionLabelKey(activeTool.value) === 'execution.v3.activity.run_commands') {
     return t('execution.v3.command_group_running', { summary })
   }
-  return t('execution.v3.tool_group_running', { name: localizedToolName(activeTool.value) })
+  const explicit = explicitToolName(activeTool.value)
+  return explicit ? t('execution.v3.tool_group_running', { name: explicit }) : t(toolActionLabelKey(activeTool.value))
 })
+
+function callSummary(item: ExecutionItemV3) {
+  if (item.payload.desktopSummary) return desktopToolSummary(item)
+  const failure = item.status === 'failed' && failureMessageKey(String(item.payload?.error || ''))
+  if (failure) return t(failure)
+  return toolCallSummary(item) || t(item.status === 'running' ? 'execution.v3.processing' : 'execution.v3.tool_call_completed')
+}
 
 function syncExpanded(event: Event) {
   expanded.value = Boolean((event.currentTarget as HTMLDetailsElement).open)
@@ -45,7 +55,7 @@ function syncExpanded(event: Event) {
       <li v-for="item in items" :key="item.id" :class="`status-${item.status}`">
         <ActivityIcon :category="toolActionLabelKey(item)" kind="tool" />
         <span class="tool-call-name">{{ activityName(item) }}</span>
-        <span class="tool-call-summary">{{ desktopToolSummary(item) || toolCallSummary(item) || t(item.status === 'running' ? 'execution.v3.processing' : 'execution.v3.tool_call_completed') }}</span>
+        <span class="tool-call-summary">{{ callSummary(item) }}</span>
         <ToolErrorDetails v-if="item.status === 'failed' && item.payload?.error" :error="String(item.payload.error)" />
       </li>
     </ol>

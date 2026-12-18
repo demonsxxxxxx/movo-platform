@@ -1,6 +1,6 @@
 // Keep private service URLs and credentials in the parent Host when a plugin
 // Runtime receives a refreshed model or tool credential.
-function relayBase(lease) {
+export function relayBase(lease) {
   return `http://sandbox-gateway:8101/v1/sandbox-relay/${lease.lease_id}`
 }
 

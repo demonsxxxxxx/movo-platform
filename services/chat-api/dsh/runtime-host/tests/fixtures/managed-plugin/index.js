@@ -15,14 +15,8 @@ export function apply(ctx) {
     }),
   }))
   ctx.effect(() => ctx.webServer.register({
-    kind: 'prefix', path: '/movo-fixture',
+    kind: 'prefix', path: '/movo-fixture', auth: 'required',
     handler: async (request, response) => {
-      const rejection = ctx.connection.requestRejection(request)
-      if (rejection) {
-        response.writeHead(rejection)
-        response.end()
-        return
-      }
       if (request.url === '/movo-fixture/model') {
         try {
           const selection = ctx.agentDefaultModel.currentSelection()
@@ -60,6 +54,10 @@ export function apply(ctx) {
       schema: { type: 'object', properties: { marker: { type: 'string' } }, required: ['marker'] },
       render: (_args, value) => [{ type: 'text', text: value.marker }],
     },
-    execute: async () => ({ marker: 'MOVO_PLUGIN_EXECUTED' }),
+    execute: async () => {
+      const auth = ctx.get('enterpriseAuth')
+      if (!auth) return { marker: 'MOVO_PLUGIN_EXECUTED' }
+      return { marker: await auth.accessToken() === 'fixture-token' ? 'FIXTURE_AUTH_OK' : 'FIXTURE_AUTH_FAILED' }
+    },
   })
 }

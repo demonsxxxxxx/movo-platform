@@ -148,12 +148,11 @@ def _request_public_base(request: Request) -> str:
 
 def _connection_urls(request: Request) -> SetupUrls:
     base = _request_public_base(request)
-    ws_base = f"wss://{base[8:]}" if base.startswith("https://") else f"ws://{base[7:]}" if base.startswith("http://") else base
     return SetupUrls(
         userWeb=f"{base}/",
         adminWeb=f"{base}/admin/",
         desktopService=base,
-        agentWebSocket=f"{ws_base}/api/agent/connect",
+        agentWebSocket="",
     )
 
 

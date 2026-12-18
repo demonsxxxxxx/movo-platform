@@ -18,8 +18,8 @@ from fastapi import HTTPException
 import jwt
 
 from app.dsh_runtime.plugin_management.source_policy import is_supported_plugin_source
-from app.execution_isolation.script_backend import container_backend_enabled
 from app.services.end_user_session import resolve_session_by_id
+from app.services.enterprise_identity import SESSION_SOURCE
 
 
 CONNECTOR_NAME = "dsh-mcp-connector"
@@ -36,7 +36,7 @@ def fixture_poc_enabled(settings: Any) -> bool:
 def mcp_login_enabled(settings: Any) -> bool:
     if settings.MOVO_ENTERPRISE_MCP_POC_ENABLED:
         return fixture_poc_enabled(settings)
-    return settings.MOVO_ENTERPRISE_IDENTITY_ENABLED and not container_backend_enabled()
+    return settings.MOVO_ENTERPRISE_IDENTITY_ENABLED
 
 
 def authorized_plugin(settings: Any, plugin: dict) -> bool:
@@ -73,14 +73,13 @@ def seal_company_jwt(settings: Any, session_id: str, company_jwt: str) -> str:
 
 
 def issue_runtime_credential(settings: Any, session: dict, plugin: dict, profile_version: str) -> tuple[str, dict, int]:
-    if (session.get("auth_source") != "enterprise-ad" or not session.get("mcp_company_credential")
-            or not session.get("expires_at") or not authorized_plugin(settings, plugin)):
+    if not authorized_plugin(settings, plugin):
         raise HTTPException(401, "mcp_login_required")
+    expiry, ttl = require_login_session(session)
     session_id = session["token_id"]
     package = plugin_binding(plugin)
     scope = f"{session_id}:{package}:{profile_version}"
     isolation = "mcp-login:" + hmac.digest(_key(settings, b"isolation"), scope.encode(), "sha256").hex()
-    expiry, ttl = session_expiry(session)
     grant = jwt.encode({
         "aud": GRANT_AUDIENCE, "exp": expiry, "sid": session_id,
         "tenant": session["main_id"], "sub": session["user_id"], "package": package,
@@ -92,9 +91,11 @@ def issue_runtime_credential(settings: Any, session: dict, plugin: dict, profile
     }, ttl
 
 
-def session_expiry(session: dict) -> tuple[int, int]:
+def require_login_session(session: dict) -> tuple[int, int]:
+    """Both handoffs use the same signed-in employee and MOVO session lifetime."""
     expiry = session.get("expires_at")
-    if expiry is None:
+    if (session.get("auth_source") != SESSION_SOURCE or not session.get("mcp_company_credential")
+            or not all(session.get(key) for key in ("token_id", "main_id", "user_id")) or expiry is None):
         raise HTTPException(401, "mcp_login_required")
     if expiry.tzinfo is None:
         expiry = expiry.replace(tzinfo=timezone.utc)
@@ -103,6 +104,17 @@ def session_expiry(session: dict) -> tuple[int, int]:
     if ttl <= 0:
         raise HTTPException(401, "mcp_login_required")
     return expires_at, ttl
+
+
+def credential_for_grant(resolved: dict, claims: dict) -> str:
+    """Check a freshly resolved login, including the binding carried by turn grants."""
+    session = resolved["session"]
+    require_login_session(session)
+    if (session["token_id"] != claims["sid"] or resolved["main_id"] != claims["tenant"]
+            or session["main_id"] != claims["tenant"] or session["user_id"] != claims["sub"]
+            or ("identity" in claims and session.get("enterprise_binding_id") != claims["identity"])):
+        raise HTTPException(401, "mcp_login_required")
+    return session["mcp_company_credential"]
 
 
 def open_company_jwt(settings: Any, sid: str, encrypted: str | None) -> str:
@@ -125,14 +137,11 @@ async def redeem_runtime_credential(settings: Any, grant: str, isolation: str) -
         raise HTTPException(401, "mcp_login_required") from None
 
     resolved = await resolve_session_by_id(claims["sid"])
-    session = resolved["session"]
-    if (session.get("auth_source") != "enterprise-ad" or resolved["main_id"] != claims["tenant"]
-            or session.get("user_id") != claims["sub"] or not session.get("mcp_company_credential")):
-        raise HTTPException(401, "mcp_login_required")
+    encrypted = credential_for_grant(resolved, claims)
     # A disabled/uninstalled plugin must not redeem credentials already granted at launch.
     from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 
     plugins = await MongoPluginCatalog().list_enabled(claims["tenant"], claims["sub"])
     if not any(authorized_plugin(settings, p) and plugin_binding(p) == claims["package"] for p in plugins):
         raise HTTPException(403, "mcp_login_plugin_denied")
-    return open_company_jwt(settings, claims["sid"], session["mcp_company_credential"])
+    return open_company_jwt(settings, claims["sid"], encrypted)

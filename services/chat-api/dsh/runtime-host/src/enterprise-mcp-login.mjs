@@ -1,5 +1,23 @@
 export const ENTERPRISE_MCP_CREDENTIAL = 'MOVO_ENTERPRISE_MCP_JWT'
 
+export function sandboxRelayUrl(kind) {
+  const admission = process.env.MOVO_EXECUTION_ADMISSION_URL
+  if (process.env.MOVO_DSH_PLUGIN_CHILD !== '1' || !process.env.MOVO_EXECUTION_ADMISSION_TOKEN ||
+      !/^http:\/\/sandbox-gateway:8101\/v1\/sandbox-relay\/[a-f0-9]{32}\/admission$/.test(admission)) return
+  return new URL(kind, admission).href
+}
+
+// A child may contact only its own lease relay. The original grant never leaves the parent.
+export function credentialUrl(value, grant) {
+  const url = typeof value === 'string' ? URL.parse(value) : null
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return
+  const admission = process.env.MOVO_EXECUTION_ADMISSION_URL
+  if (process.env.MOVO_DSH_PLUGIN_CHILD === '1' && admission) {
+    if (grant !== process.env.MOVO_EXECUTION_ADMISSION_TOKEN || url.href !== sandboxRelayUrl('enterprise-credential')) return
+  } else if (url.pathname !== '/internal/dsh/mcp-login-credential') return
+  return url
+}
+
 export function matchesOrganizationPlugin(plugin, handoff) {
   if (plugin?.source_scope !== 'organization' || !plugin.installation_id || !plugin.name || !plugin.version) return false
   const source = plugin.archive_id ? [plugin.archive_id, plugin.archive_digest] : [plugin.spec ?? '', plugin.registry ?? '']
@@ -11,12 +29,10 @@ export function matchesOrganizationPlugin(plugin, handoff) {
 export function createEnterpriseMcpAuth(handoff, { isolationKey, profile }, fetchImpl = fetch) {
   if (handoff === undefined) return undefined
   const plugin = profile?.plugins?.[0]
-  const url = typeof handoff?.url === 'string' ? URL.parse(handoff.url) : null
+  const url = credentialUrl(handoff?.url, handoff?.grant)
   if (!isolationKey?.match(/^mcp-login:[0-9a-f]{64}$/) || !profile?.subjectUserId ||
       profile.plugins?.length !== 1 || profile.deferredPlugins?.length || !matchesOrganizationPlugin(plugin, handoff) ||
-      typeof handoff?.grant !== 'string' || !handoff.grant ||
-      !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
-      url.search || url.hash || url.pathname !== '/internal/dsh/mcp-login-credential') {
+      typeof handoff?.grant !== 'string' || !handoff.grant || !url) {
     throw new Error('Invalid plugin login handoff')
   }
   const grant = handoff.grant

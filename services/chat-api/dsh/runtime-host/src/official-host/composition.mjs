@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 
 import { loadAssociatedAppBoot, resolveDshInstallation } from './installation.mjs'
+import { preparePtcNodeLaunchConfig } from '../desktop-native/node-launch-shim.mjs'
 import {
   ASKAI_DSH_HOST_OVERLAY_VERSION,
   buildAskaiHostOverlay,
@@ -27,13 +28,16 @@ export class OfficialDshHostComposition {
   #inventory
   #enterpriseAuth
 
-  constructor({ storageRoot, durableStorageRoot, webSearchProvider, plugins = [], pluginModelName, enterpriseAuth }) {
+  constructor({ storageRoot, durableStorageRoot, webSearchProvider, plugins = [], pluginModelName, desktopNative, desktopCode, sshTarget, enterpriseAuth }) {
     this.storageRoot = resolve(storageRoot)
     this.durableStorageRoot = durableStorageRoot
     this.webSearchProvider = webSearchProvider
     this.plugins = plugins
     this.pluginModelName = pluginModelName
     this.#enterpriseAuth = enterpriseAuth
+    this.desktopNative = desktopNative
+    this.desktopCode = desktopCode
+    this.sshTarget = sshTarget
   }
 
   async start() {
@@ -87,6 +91,7 @@ export class OfficialDshHostComposition {
       'askai-dsh-official-preset-isolation', path,
     ))
     const presetIsolation = extractOfficialPresetIsolation(webAppPatches)
+    const ptcLaunch = await preparePtcNodeLaunchConfig(this.storageRoot)
     const askaiOverlay = buildAskaiHostOverlay({
       storageRoot: this.storageRoot,
       durableStorageRoot: this.durableStorageRoot,
@@ -94,8 +99,12 @@ export class OfficialDshHostComposition {
       shippedPresetRoot: installation.shippedPresetRoot,
       declarativePresets: presetIsolation.declarative,
       webSearchProvider: this.webSearchProvider,
+      profilePatches: initialProfile.patches,
       pluginWeb: this.plugins.length > 0,
       pluginModelName: this.pluginModelName,
+      desktopNative: this.desktopNative,
+      desktopCode: this.desktopCode, sshTarget: this.sshTarget,
+      ptcLaunch,
       occupiedIds: collectInsertedEntryIds(basePatches),
       hostFeatures: {
         subagentModelSelection: installation.canResolveDependency(
@@ -111,7 +120,7 @@ export class OfficialDshHostComposition {
         config: { dshHome: resolve(this.storageRoot, 'dsh-home'), watch: false },
       }] },
     ] : []
-    const overlays = [...resolvePresetModules([...presetIsolation.patches, ...clientPatches, ...askaiOverlay, ...credentialPatch], installation)]
+    const overlays = [...resolvePresetModules([...presetIsolation.patches, ...clientPatches, ...askaiOverlay, ...credentialPatch], installation, this.pluginModelName)]
     const managedProfile = await prepareManagedProfile({
       appBoot, installation, moduleHome, overlays,
     })

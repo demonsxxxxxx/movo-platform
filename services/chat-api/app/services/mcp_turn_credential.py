@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from app.core.db import get_db
 from app.dsh_runtime.bindings import KernelBindingRepository
 from app.dsh_runtime.plugin_management.invocation import plugin_for_tool
-from app.dsh_runtime.profile.plugin_placement import RESERVED_TOOL_NAMES
+from app.dsh_runtime.profile.plugin_placement import RESERVED_TOOL_NAMES, deferred_tool_contracts
 from app.dsh_runtime.profile.plugins import MongoPluginCatalog
 from app.dsh_runtime.session_access import SessionReadAuthorizer, SessionReadDeniedError
 from app.services.end_user_session import resolve_session_by_id
@@ -18,10 +18,11 @@ from app.services.mcp_login_credential import (
     REDEEM_PATH,
     _key,
     authorized_plugin,
-    plugin_binding,
+    credential_for_grant,
     mcp_login_enabled,
     open_company_jwt,
-    session_expiry,
+    plugin_binding,
+    require_login_session,
 )
 
 
@@ -40,11 +41,10 @@ class McpTurnLogin:
 
     @classmethod
     def from_session(cls, session: dict) -> "McpTurnLogin | None":
-        if (session.get("auth_source") != "enterprise-ad" or not session.get("mcp_company_credential")
-                or not all(session.get(key) for key in ("token_id", "enterprise_binding_id", "main_id", "user_id"))):
+        if not session.get("enterprise_binding_id"):
             return None
         try:
-            expiry, _ = session_expiry(session)
+            expiry, _ = require_login_session(session)
         except HTTPException:
             return None
         return cls(session["token_id"], session["enterprise_binding_id"], session["main_id"], session["user_id"], expiry)
@@ -64,17 +64,33 @@ def issue_turn_handoff(settings: Any, login: McpTurnLogin, binding: dict, profil
             or not speaker or speaker != profile.subject_user_id or binding.get("preset_id") != "askai-enterprise"
             or binding.get("execution_location") != "server" or login.user_id != speaker
             or login.tenant_id != binding["tenant_id"] or profile.profile_version != binding.get("profile_version")
-            or profile.runtime_placement != "legacy" or not binding.get("current") or login.expires_at <= time.time()):
+            or not binding.get("current") or login.expires_at <= time.time()):
         return None
-    # Any code in the chat subprocess can send IPC messages to its parent.
-    if profile.deferred_plugins or not all(authorized_plugin(settings, p) for p in profile.plugins):
+    deferred = profile.runtime_placement == "enterprise-host"
+    if deferred and not profile.plugins:
+        plugins = profile.deferred_plugins
+    elif profile.runtime_placement == "legacy" and not profile.deferred_plugins:
+        # Any code in the shared chat subprocess can send IPC messages to its parent.
+        plugins = profile.plugins
+        if not all(authorized_plugin(settings, p) for p in plugins):
+            return None
+    else:
         return None
     blocked = {tool.name for tool in profile.tools}
     targets = []
-    for plugin in profile.plugins:
-        tools = sorted(name for name in plugin.get("tool_names", ())
+    for plugin in plugins:
+        names = plugin.get("tool_names", ())
+        if deferred:
+            # Deferred plugins run separately, but conflicting owners still block a name.
+            if not authorized_plugin(settings, plugin):
+                continue
+            contracts = deferred_tool_contracts(
+                {"toolContracts": plugin.get("deferred_tool_contracts")}, names, plugin.get("tool_requirements", {}),
+            )
+            names = [contract["name"] for contract in contracts]
+        tools = sorted(name for name in names
                        if name not in blocked and _session_tool(plugin, name)
-                       and plugin_for_tool(profile.plugins, name) is plugin)
+                       and plugin_for_tool(plugins, name) is plugin)
         if not tools:
             continue
         runtime = f"mcp-turn:{request_id}:{len(targets)}"
@@ -141,11 +157,7 @@ async def redeem_turn_credential(settings: Any, grant: str, runtime: str, tool: 
     await _require_active_turn(db, claims)
     await _require_plugin(settings, claims, tool)
     resolved = await resolve_session_by_id(claims["sid"])
-    session = resolved["session"]
-    if (resolved["main_id"] != claims["tenant"] or session.get("user_id") != claims["sub"]
-            or session.get("auth_source") != "enterprise-ad" or session.get("enterprise_binding_id") != claims["identity"]):
-        raise HTTPException(401, "mcp_login_required")
-    encrypted = session.get("mcp_company_credential")
+    encrypted = credential_for_grant(resolved, claims)
     token = open_company_jwt(settings, claims["sid"], encrypted)
     await _require_plugin(settings, claims, tool)
     await _require_active_turn(db, claims)
@@ -156,5 +168,5 @@ async def redeem_turn_credential(settings: Any, grant: str, runtime: str, tool: 
         raise HTTPException(401, "mcp_login_required")
     if claims["exp"] <= time.time():
         raise HTTPException(401, "mcp_login_required")
-    session_expiry(session)
+    require_login_session(resolved["session"])
     return token

@@ -41,3 +41,26 @@ def test_status_preserves_combined_scheduler_counts(monkeypatch):
     status = client().get('/status').json()
     assert (status['running'], status['pending'], status['capacity']) == (3, 2, 4)
     assert status['task_capacity'] == 10
+
+
+def test_resident_limit_independent_of_execution_and_queue(monkeypatch):
+    calls = []
+    monkeypatch.setattr(route, '_manager_request', lambda method, path, body: calls.append(body) or {})
+    limits = {'resident_capacity': 120, 'capacity': 20, 'max_pending': 0}
+    assert client().put('/settings', json=limits).status_code == 200
+    assert client().put('/settings', json={'resident_capacity': 0}).status_code == 422
+    assert calls == [limits]
+
+
+def test_resident_limit_and_warmup_stats_from_manager(monkeypatch):
+    counters = {
+        'clean_limit': 6, 'clean_ready': 5, 'clean_hits': 10, 'clean_misses': 3, 'clean_failures': 1,
+        'skill_builds': 9, 'skill_preparing': 2, 'skill_failed': 4,
+    }
+    monkeypatch.setenv('MOVO_SANDBOX_MANAGER_URL', 'http://manager')
+    monkeypatch.setattr(route, '_manager_request', lambda *args: {
+        'ok': True, 'task_capacity': 8, 'resident_capacity': 120, **counters,
+    })
+    status = client().get('/status').json()
+    assert status['task_capacity'] == 120
+    assert {key: status[key] for key in counters} == counters

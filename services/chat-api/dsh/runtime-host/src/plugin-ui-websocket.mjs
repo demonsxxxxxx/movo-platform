@@ -2,7 +2,9 @@ import WebSocket, { WebSocketServer } from 'ws'
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024
 const server = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_BYTES })
-const READ_ONLY_STREAMS = new Set(['$events', 'session/control', 'session/follow', 'workspace/follow'])
+const READ_ONLY_STREAMS = new Set([
+  '$events', 'remoteAccess/follow', 'session/control', 'session/follow', 'sessionStatus/follow', 'workspace/follow',
+])
 
 export function rejectUpgrade(socket, status = 403) {
   socket.end(`HTTP/1.1 ${status} Forbidden\r\nConnection: close\r\n\r\n`)

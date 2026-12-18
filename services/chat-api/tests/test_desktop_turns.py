@@ -139,7 +139,11 @@ class MemoryCollection:
     async def update_one(self, query, update):
         row = await self.find_one(query)
         if row is not None:
-            row.update(update["$set"])
+            if "$max" in update:
+                for field, value in update["$max"].items():
+                    row[field] = max(row.get(field, value), value)
+            else:
+                row.update(update["$set"])
 
     async def find_one_and_update(self, query, update, *, upsert, return_document):
         row = await self.find_one(query)

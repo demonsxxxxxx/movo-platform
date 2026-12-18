@@ -6,6 +6,8 @@ import { readJson, sendJson } from './http-utils.mjs'
 import { RuntimeIdleReaper } from './runtime-idle-reaper.mjs'
 import { preparePluginCredentialRefresh, rewritePluginProfile } from './plugin-credential-relay.mjs'
 import { personalSpaceKey } from './personal-space.mjs'
+import { sandboxCredential } from './enterprise-credential-relay.mjs'
+import { forwardConnectorTurn, MCP_TURN_PREFIX } from './enterprise-mcp-turn.mjs'
 
 export { rewritePluginProfile } from './plugin-credential-relay.mjs'
 
@@ -73,6 +75,7 @@ export class ContainerPluginRuntimePool {
   #byIsolation = new Map()
   #byLease = new Map()
   #pending = new Map()
+  #toolQueues = new Map()
   #reaper
 
   constructor({ managerUrl, managerToken }) {
@@ -86,20 +89,23 @@ export class ContainerPluginRuntimePool {
         const policy = await managerRequest(this.managerUrl, this.managerToken, 'GET', '/v1/settings', undefined, 2000)
         return policy.plugin_idle_seconds * 1000
       },
+      canRetire: async entry => !entry.turns.size && (await requestJson(entry, 'GET',
+        `/v1/runtimes/${entry.runtime.runtimeId}/idle`, undefined, AbortSignal.timeout(2500))).idle === true,
       onIdle: entry => this.dispose(entry.runtime.runtimeId),
     })
   }
 
-  async create(body) {
+  async create(body, parent) {
+    const credential = sandboxCredential(body, parent)
     const pending = this.#pending.get(body.isolationKey)
     if (pending) return await pending
-    const operation = this.#createFresh(body)
+    const operation = this.#createFresh(body, credential)
     this.#pending.set(body.isolationKey, operation)
     try { return await operation }
     finally { this.#pending.delete(body.isolationKey) }
   }
 
-  async #createFresh(body) {
+  async #createFresh(body, credential) {
     if (this.#byIsolation.has(body.isolationKey)) throw new Error('isolation key already has a Runtime')
     const createLease = () => managerRequest(this.managerUrl, this.managerToken, 'POST', '/v1/plugin-runtimes', {
       isolation_key: body.isolationKey,
@@ -112,7 +118,8 @@ export class ContainerPluginRuntimePool {
       if (!/resident capacity/i.test(String(error.message)) || !await this.#reaper.reclaimOne()) throw error
       lease = await createLease()
     }
-    const entry = { ...lease, profile: body.modelProfile, runtime: undefined, inFlight: 0, retiring: false }
+    const entry = { ...lease, profile: body.modelProfile, runtime: undefined, inFlight: 0, retiring: false,
+      tenantId: body.tenantId, turns: new Map(), credential }
     const startupHeartbeat = lease.startup_token ? setInterval(() => {
       managerRequest(this.managerUrl, this.managerToken, 'POST', '/v1/execution-permits/heartbeat', {
         owner: lease.lease_id, token: lease.startup_token,
@@ -124,23 +131,28 @@ export class ContainerPluginRuntimePool {
       // Health probes may fail before the child begins listening. The caller
       // retries startup and owns cleanup until a runtime is fully registered.
       if (!entry.runtime) return
-      this.#byRuntime.delete(entry.runtime.runtimeId)
-      this.#byIsolation.delete(entry.runtime.isolationKey)
-      this.#byLease.delete(entry.lease_id)
-      this.#reaper.delete(entry)
+      this.#forget(entry)
     }
     this.#byLease.set(lease.lease_id, entry)
     try {
       await waitForReady(entry)
+      const { mcpLogin, mcpTurn: _privateTurn, ...childBody } = body
       const created = await requestJson(entry, 'POST', '/v1/runtimes', {
-        ...body, modelProfile: rewritePluginProfile(body.modelProfile, lease),
+        ...childBody, ...credential?.forChild(lease), modelProfile: rewritePluginProfile(body.modelProfile, lease),
       })
       entry.runtime = await requestJson(entry, 'GET', `/v1/runtimes/${created.runtimeId}`)
+      if (credential && (entry.runtime.isolationKey !== body.isolationKey || entry.runtime.runtimeId !== created.runtimeId ||
+          this.#byRuntime.has(created.runtimeId) || Date.now() >= credential.expires)) throw new Error('Invalid credential Runtime')
+      if (mcpLogin) {
+        entry.expiry = setTimeout(() => this.dispose(created.runtimeId).catch(() => {}), credential.expires - Date.now())
+        entry.expiry.unref()
+      }
       this.#byRuntime.set(entry.runtime.runtimeId, entry)
       this.#byIsolation.set(body.isolationKey, entry)
       this.#reaper.add(entry)
       return entry.runtime
     } catch (error) {
+      credential?.stop.abort()
       this.#byLease.delete(lease.lease_id)
       await managerRequest(this.managerUrl, this.managerToken, 'DELETE', `/v1/plugin-runtimes/${lease.lease_id}`).catch(() => {})
       throw error
@@ -151,10 +163,10 @@ export class ContainerPluginRuntimePool {
     }
   }
 
+  get idleMs() { return this.#reaper.idleMs }
+
   get(runtimeId) {
-    const entry = this.#byRuntime.get(runtimeId)
-    if (entry) this.#reaper.touch(entry)
-    return entry
+    return this.#byRuntime.get(runtimeId)
   }
   upgradeTarget(entry, path) {
     return { url: `ws://${entry.host}:${entry.port}${path}`,
@@ -162,15 +174,14 @@ export class ContainerPluginRuntimePool {
   }
   findByIsolation(isolationKey) {
     const entry = this.#byIsolation.get(isolationKey)
-    if (entry) this.#reaper.touch(entry)
     return entry?.runtime
   }
   inventory() { return [...this.#byRuntime.values()].map(entry => entry.runtime) }
 
-  async exportCompletedSeed(runtimeId, sessionId) {
+  async exportCompletedSeed(runtimeId, sessionId, side) {
     const entry = this.get(runtimeId)
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
-    const result = await this.#reaper.use(entry, () => requestJson(entry, 'POST', `/v1/runtimes/${runtimeId}/seed-export`, { sessionId }))
+    const result = await this.#reaper.use(entry, () => requestJson(entry, 'POST', `/v1/runtimes/${runtimeId}/seed-export`, { sessionId, side }))
     return result.seed
   }
 
@@ -216,6 +227,76 @@ export class ContainerPluginRuntimePool {
     await this.#forwardRequest(entry, request, response, Buffer.from(JSON.stringify(body)))
   }
 
+  async forwardTurn(entry, sessionId, request, response) {
+    const { mcpTurn, mcpTurnRoute: _unused, ...body } = await readJson(request)
+    if (!mcpTurn) return this.forwardJson(entry, request, response, body)
+    const path = `/v1/runtimes/${entry.runtime.runtimeId}/sessions/${encodeURIComponent(sessionId)}/send`
+    const send = payload => this.#reaper.use(entry, () => requestJson(entry, 'POST', path, payload))
+    sendJson(response, 202, await forwardConnectorTurn(this, entry, sessionId, mcpTurn, body, send))
+  }
+
+  releaseTurn(entry, sessionId, requestId) {
+    const turn = entry.turns.get(sessionId)
+    if (turn && (requestId === undefined || requestId === turn.requestId)) {
+      entry.turns.delete(sessionId)
+      clearTimeout(turn.expiry)
+      turn.stop.abort()
+    }
+  }
+
+  // One active invocation per dedicated plugin child. Never reuse a general
+  // plugin container (including a previous call with the same tool name).
+  async callEnterpriseTool(body, { handoff, parent }, call, signal) {
+    const key = handoff.isolationKey
+    const previous = this.#toolQueues.get(key) ?? Promise.resolve()
+    const task = previous.then(async () => {
+      signal.throwIfAborted()
+      const { skillProfile, toolProfile, ...modelProfile } = body.modelProfile
+      const { runtimeId } = await this.create({ tenantId: body.tenantId, profileVersion: body.profileVersion,
+        modelProfile, isolationKey: key, mcpTurn: handoff }, parent)
+      const entry = this.get(runtimeId)
+      const sessionId = randomUUID()
+      try {
+        signal.throwIfAborted()
+        await this.createSession(entry, { ...call.context, sessionId,
+          ...(call.context ? { personalConversationKey: entry.credential.conversationKey } : {}) })
+        signal.throwIfAborted()
+        entry.invocation = { name: call.name, signal }
+        const result = await this.#reaper.use(entry, () => requestJson(entry, 'POST',
+          `/v1/runtimes/${runtimeId}/sessions/${sessionId}/connector-tool`, {
+            name: call.name, args: call.args, deferred: Boolean(call.context), governancePermitId: call.governancePermitId,
+          }, signal))
+        signal.throwIfAborted()
+        return result.value
+      } finally {
+        entry.invocation = undefined
+        if (this.get(runtimeId)) await this.dispose(runtimeId)
+      }
+    })
+    const tail = task.then(() => {}, () => {})
+    this.#toolQueues.set(key, tail)
+    try { return await task }
+    finally { if (this.#toolQueues.get(key) === tail) this.#toolQueues.delete(key) }
+  }
+
+  async #relayTurn(entry, body, response) {
+    const { sessionId, requestId, name, args, action } = body
+    const turn = entry.turns.get(sessionId)
+    if (!turn || turn.requestId !== requestId) return sendJson(response, 403, { error: { code: 'inactive_turn' } })
+    if (action === 'end') {
+      this.releaseTurn(entry, sessionId, requestId)
+      return sendJson(response, 200, { ended: true })
+    }
+    const target = turn.targets.get(name)
+    if (action !== 'call' || !target) return sendJson(response, 403, { error: { code: 'unknown_tool' } })
+    const closed = new AbortController()
+    response.once('close', () => closed.abort())
+    const signal = AbortSignal.any([closed.signal, turn.stop.signal, AbortSignal.timeout(150_000)])
+    const result = await this.callEnterpriseTool({ tenantId: entry.tenantId, profileVersion: entry.runtime.profileVersion,
+      modelProfile: { ...entry.profile, plugins: [target.plugin] } }, target, { name, args }, signal)
+    return sendJson(response, 200, { result })
+  }
+
   async #forwardRequest(entry, request, response, body) {
     const headers = { ...request.headers, host: `${entry.host}:${entry.port}`, authorization: `Bearer ${entry.token}` }
     if (body !== undefined) {
@@ -223,7 +304,7 @@ export class ContainerPluginRuntimePool {
       headers['content-type'] = 'application/json; charset=utf-8'
       headers['content-length'] = String(body.length)
     }
-    await this.#reaper.use(entry, () => new Promise((resolveForward, rejectForward) => {
+    await this.#reaper.forward(entry, request, () => new Promise((resolveForward, rejectForward) => {
       const upstream = httpRequest({
         hostname: entry.host, port: entry.port, path: request.url, method: request.method,
         headers,
@@ -234,7 +315,7 @@ export class ContainerPluginRuntimePool {
         result.once('error', rejectForward)
       })
       upstream.once('error', error => { entry.unavailable?.(error); rejectForward(error) })
-      response.once('close', () => upstream.destroy())
+      response.once('close', () => { upstream.destroy(); resolveForward() })
       if (body === undefined) request.pipe(upstream)
       else upstream.end(body)
     }))
@@ -244,13 +325,28 @@ export class ContainerPluginRuntimePool {
     const url = new URL(request.url, 'http://sandbox-gateway.local')
     const parts = url.pathname.split('/').filter(Boolean)
     const entry = this.#byLease.get(parts[2])
-    if (parts[0] !== 'v1' || parts[1] !== 'sandbox-relay' || !entry ||
+    if (parts[0] !== 'v1' || parts[1] !== 'sandbox-relay' || !entry?.token ||
         !validBearerToken(request.headers.authorization, entry.token)) {
       sendJson(response, 401, { error: { code: 'unauthorized' } })
       return
     }
     const kind = parts[3]
     this.#reaper.touch(entry)
+    if (kind === 'enterprise-credential' || kind === 'enterprise-turn') {
+      response.setHeader('cache-control', 'no-store')
+      if (request.method !== 'POST' || request.url !== `/v1/sandbox-relay/${entry.lease_id}/${kind}`) {
+        return sendJson(response, 404, { error: { code: 'not_found' } })
+      }
+      try {
+        const payload = await readJson(request)
+        if (kind === 'enterprise-turn') return await this.#relayTurn(entry, payload, response)
+        const token = await entry.credential?.redeem(payload, entry.invocation)
+        if (token) return sendJson(response, 200, { access_token: token })
+      } catch {
+        return sendJson(response, 502, { error: { code: 'enterprise_relay_failed' } })
+      }
+      return sendJson(response, 403, { error: { code: 'credential_unavailable' } })
+    }
     if (kind === 'admission') {
       const operation = parts[4]
       if (request.method !== 'POST' || !['acquire', 'heartbeat', 'release', 'cancel'].includes(operation) || parts.length !== 5) {
@@ -299,19 +395,36 @@ export class ContainerPluginRuntimePool {
         result.once('error', rejectRelay)
       })
       upstream.once('error', rejectRelay)
-      response.once('close', () => upstream.destroy())
+      response.once('close', () => { upstream.destroy(); resolveRelay() })
       request.pipe(upstream)
     }))
+  }
+
+  #revoke(entry) {
+    clearTimeout(entry.expiry)
+    entry.credential?.stop.abort()
+    for (const sessionId of entry.turns.keys()) this.releaseTurn(entry, sessionId)
+    this.#byLease.delete(entry.lease_id)
+  }
+
+  #forget(entry) {
+    this.#revoke(entry)
+    this.#byRuntime.delete(entry.runtime.runtimeId)
+    if (this.#byIsolation.get(entry.runtime.isolationKey) === entry) this.#byIsolation.delete(entry.runtime.isolationKey)
+    this.#reaper.delete(entry)
   }
 
   async dispose(runtimeId) {
     const entry = this.get(runtimeId)
     if (!entry) throw new Error(`runtime not found: ${runtimeId}`)
+    this.#revoke(entry)
+    if (entry.credential) {
+      const purge = entry.runtime.isolationKey.startsWith(MCP_TURN_PREFIX) ? '?purge=1' : ''
+      await requestJson(entry, 'DELETE', `/v1/runtimes/${runtimeId}${purge}`, undefined, AbortSignal.timeout(5000))
+        .catch(() => console.warn('Sandbox credential Runtime storage cleanup was not confirmed'))
+    }
     await managerRequest(this.managerUrl, this.managerToken, 'DELETE', `/v1/plugin-runtimes/${entry.lease_id}`)
-    this.#byRuntime.delete(runtimeId)
-    this.#byIsolation.delete(entry.runtime.isolationKey)
-    this.#byLease.delete(entry.lease_id)
-    this.#reaper.delete(entry)
+    this.#forget(entry)
   }
 
   async disposeAll() {
