@@ -110,10 +110,15 @@
           </div>
 
           <div class="table-area">
+            <ReportSkeleton v-if="userState === 'pending'" :label="t('additional.loading')" />
+            <n-button v-else-if="userState === 'failed'" @click="retryUsers">
+              {{ t('legacy.request_failed') }} · {{ t('legacy.refresh') }}
+            </n-button>
             <n-data-table
+              v-else
               class="user-table"
               :columns="columns"
-              :data="pagedUsers"
+              :data="users"
               :bordered="false"
               :pagination="false"
               flex-height
@@ -124,9 +129,9 @@
             />
           </div>
 
-          <div class="pager-row">
-            <span class="pager-total">{{ t('legacy.total_items', { count: filteredUsers.length }) }}</span>
-            <n-pagination v-model:page="currentPage" :page-size="pageSize" :item-count="filteredUsers.length" />
+          <div v-if="userState === 'ready'" class="pager-row">
+            <span class="pager-total">{{ t('legacy.total_items', { count: userTotal }) }}</span>
+            <n-pagination v-model:page="currentPage" :page-size="pageSize" :item-count="userTotal" />
           </div>
         </section>
       </div>
@@ -398,6 +403,7 @@ import { computed, h, onMounted, ref, watch } from 'vue';
 import { t } from '@/composables/i18n';
 import { formatAdminDateTime } from '@/composables/adminTimezone';
 import axios from 'axios';
+import ReportSkeleton from '@/components/ReportSkeleton.vue';
 import {
   createDepartment,
   createOrgInviteLink,
@@ -411,7 +417,7 @@ import {
   fetchUserCustomFields,
   fetchDepartmentTree,
   fetchUserFieldDefs,
-  fetchUsers,
+  fetchMemberPage,
   moveDepartment,
   updateDepartment,
   updateUser,
@@ -493,34 +499,21 @@ const selectedMoveBlockedDeptIds = computed(() => {
   return new Set(target ? collectDeptIds([target]) : [selectedDeptId.value]);
 });
 
-const filteredUsers = computed(() => {
-  const q = keyword.value.trim().toLowerCase();
-  return users.value.filter((item) => {
-    const hitKeyword =
-      !q || [item.name, item.mobile, item.email, item.loginName].some((v) => (v || '').toLowerCase().includes(q));
-    const hitSource = !sourceFilter.value || item.source === sourceFilter.value;
-    const hitStatus = !statusFilter.value || item.status === statusFilter.value;
-    return hitKeyword && hitSource && hitStatus;
-  });
-});
-
 const pageSize = 10;
 const tableScrollbarProps = { trigger: 'none' as const };
 const currentPage = ref(1);
-const pagedUsers = computed(() => {
-  const start = (currentPage.value - 1) * pageSize;
-  return filteredUsers.value.slice(start, start + pageSize);
-});
-
-watch(filteredUsers, (rows) => {
-  const next = Math.max(1, Math.ceil(rows.length / pageSize));
-  if (currentPage.value > next) {
-    currentPage.value = next;
-  }
-});
-
-watch([selectedDeptId, sourceFilter, statusFilter], async () => {
-  await loadUsers();
+const userTotal = ref(0);
+let requestSequence = 0;
+let initialized = false;
+watch(currentPage, () => void loadUsers().catch(error => message.error(parseError(error))));
+watch([selectedDeptId, sourceFilter, statusFilter, keyword], (_, __, cleanup) => {
+  if (!initialized) return;
+  requestSequence++;
+  const timer = window.setTimeout(() => {
+    if (currentPage.value !== 1) currentPage.value = 1;
+    else void loadUsers().catch(error => message.error(parseError(error)));
+  }, 250);
+  cleanup(() => window.clearTimeout(timer));
 });
 
 function parseError(error: unknown) {
@@ -1456,12 +1449,32 @@ async function loadDepartments() {
   }
 }
 
+const userState = ref<'pending' | 'ready' | 'failed'>('pending');
+
+function retryUsers() {
+  void initializeUsers();
+}
+
 async function loadUsers() {
-  users.value = await fetchUsers({
-    departmentId: selectedDeptId.value || undefined,
-    statusFilter: statusFilter.value || undefined,
-    sourceFilter: sourceFilter.value || undefined,
-  });
+  const seq = ++requestSequence;
+  userState.value = 'pending';
+  try {
+    const result = await fetchMemberPage({
+      page: currentPage.value, pageSize, keyword: keyword.value,
+      departmentId: selectedDeptId.value || undefined,
+      statusFilter: statusFilter.value || undefined,
+      sourceFilter: sourceFilter.value || undefined,
+    });
+    if (seq !== requestSequence) return;
+    users.value = result.items;
+    userTotal.value = result.total;
+    currentPage.value = Math.min(currentPage.value, Math.max(1, Math.ceil(result.total / pageSize)));
+    userState.value = 'ready';
+  } catch (error) {
+    if (seq !== requestSequence) return;
+    userState.value = 'failed';
+    throw error;
+  }
 }
 
 async function loadFieldDefs() {
@@ -1496,15 +1509,20 @@ function findDepartmentById(nodes: DepartmentNode[], id: string): DepartmentNode
   return null;
 }
 
-onMounted(async () => {
+async function initializeUsers() {
+  userState.value = 'pending';
   try {
     await loadDepartments();
     positionRoles.value = await listPositionRoles();
+    initialized = true;
     await Promise.all([loadUsers(), loadFieldDefs()]);
   } catch (error) {
+    if (userState.value === 'pending') userState.value = 'failed';
     message.error(parseError(error));
   }
-});
+}
+
+onMounted(initializeUsers);
 </script>
 
 <style scoped>

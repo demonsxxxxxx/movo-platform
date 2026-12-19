@@ -45,4 +45,9 @@ test('the chat workspace has a dark background in Windows browsers without the d
   const result = compileStyle({ source: style.content, filename: file, id: 'workspace-test', scoped: true })
   assert.deepEqual(result.errors, [])
   assert.match(result.code, /html\.theme-dark\s+\.eb-split-workspace\s*\{[^}]*\bbackground(?:-color)?:/)
+  const workspace = descriptor.template?.content.match(/<div class="(eb-split-workspace)"/)?.[1]
+  assert.ok(workspace)
+  const css = readFileSync(resolve(componentsDirectory, '../styles/windows-dark/windows-desktop-theme.css'), 'utf8')
+  assert.match(css, /html\.theme-dark \.eb-split-workspace \.bg-blue-50\s*\{[^}]*#1e3a5f/)
+  assert.match(css, /html\.theme-dark \.eb-split-workspace \.text-gray-900\s*\{[^}]*#f1f5f9/)
 })

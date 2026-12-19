@@ -689,4 +689,18 @@ html.dark .header-title-teleport {
   align-items: center;
   gap: 8px;
 }
+
+.header-actions-teleport:not(:empty) {
+  padding-right: 16px;
+  margin-right: 4px;
+  border-right: 1px solid #e2e7ef;
+}
+
+.header-actions-teleport :deep(.n-button) {
+  height: 32px;
+  border-radius: 999px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+}
 </style>

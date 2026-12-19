@@ -101,6 +101,7 @@ IMAGES = (
             "services/document-parser/entrypoint.sh",
             "services/document-parser/requirements.txt",
             "services/document-parser/requirements-docling.txt",
+            "services/document-parser/fonts/**",
             "services/document-parser/app/**",
             "services/document-parser/scripts/**",
         ),

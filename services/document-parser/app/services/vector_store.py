@@ -158,10 +158,19 @@ class WeaviateVectorStore:
         limit: int,
         offset: int = 0,
         score_threshold: float,
+        document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         where_operands = [{"path": ["mainId"], "operator": "Equal", "valueText": main_id}]
         if knowledge_base_id:
             where_operands.append({"path": ["knowledgeBaseId"], "operator": "Equal", "valueText": knowledge_base_id})
+        if document_ids is not None:
+            if not document_ids:
+                return []
+            documents = [
+                {"path": ["documentId"], "operator": "Equal", "valueText": document_id}
+                for document_id in document_ids
+            ]
+            where_operands.append(documents[0] if len(documents) == 1 else {"operator": "Or", "operands": documents})
         where = {"operator": "And", "operands": where_operands}
         fields = "mainId knowledgeBaseId documentId chunkId chunkStage text contextualText titlePath pageNo contentType sourceChunkIds ordinal _additional { distance score }"
         if mode == "hybrid":

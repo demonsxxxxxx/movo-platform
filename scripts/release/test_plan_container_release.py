@@ -45,6 +45,7 @@ class ContainerReleasePlanTests(unittest.TestCase):
             "services/document-parser/app/main.py",
             "services/document-parser/scripts/download_docling_models.py",
             "services/document-parser/requirements-docling.txt",
+            "services/document-parser/fonts/60-movo-office-fallbacks.conf",
             "services/document-parser/Dockerfile",
         ):
             with self.subTest(path=path):

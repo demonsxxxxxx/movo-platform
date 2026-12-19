@@ -166,6 +166,18 @@ export async function fetchUsers(params: {
   return data;
 }
 
+export async function fetchMemberPage(params: {
+  page: number;
+  pageSize: number;
+  departmentId?: string;
+  keyword: string;
+  statusFilter?: string;
+  sourceFilter?: string;
+}) {
+  const { data } = await apiClient.get<{ items: DirectoryUserItem[]; total: number }>('/api/directory/users', { params });
+  return data;
+}
+
 export async function createUser(payload: {
   name: string;
   mobile: string;

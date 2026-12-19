@@ -389,7 +389,7 @@ def _request_preview_conversion(doc: dict[str, Any]) -> str:
     if not base_url:
         raise RuntimeError("document processing service url is not configured")
     source_key = str(doc.get("storage_key") or "")
-    target_key = f"{source_key}.preview.pdf"
+    target_key = f"{source_key}.preview-{uuid.uuid4().hex}.pdf"
     callback_base = str(settings.admin_api_public_base_url or "").rstrip("/")
     payload = {
         "documentId": document_id,
@@ -1565,7 +1565,7 @@ async def get_document_preview(
     storage = get_storage_service(str(doc.get("storage_type") or "local"))
     preview_status = str(doc.get("preview_status") or "not_required")
     preview_key = str(doc.get("preview_key") or "")
-    if _needs_preview_conversion(str(doc.get("file_ext") or "")) and preview_status not in {"succeeded"}:
+    if _needs_preview_conversion(str(doc.get("file_ext") or "")) and preview_status not in {"succeeded"} and not preview_key:
         detail = "预览文件正在生成，请稍后刷新。"
         if preview_status == "failed":
             detail = str(doc.get("preview_error") or "预览文件生成失败，可下载原文件查看。")
