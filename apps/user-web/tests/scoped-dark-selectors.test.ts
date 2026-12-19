@@ -36,3 +36,13 @@ test('dark selectors in scoped components retain their target after Vue compilat
   assert.deepEqual(pickerResult.errors, [])
   assert.match(pickerResult.code, /html\.theme-dark \.branch-popover/)
 })
+
+test('the chat workspace has a dark background in Windows browsers without the desktop class', () => {
+  const file = join(componentsDirectory, 'embedded-browser/EmbeddedBrowserSplitWorkspace.vue')
+  const { descriptor } = parse(readFileSync(file, 'utf8'), { filename: file })
+  const style = descriptor.styles.find(block => block.scoped)
+  assert.ok(style)
+  const result = compileStyle({ source: style.content, filename: file, id: 'workspace-test', scoped: true })
+  assert.deepEqual(result.errors, [])
+  assert.match(result.code, /html\.theme-dark\s+\.eb-split-workspace\s*\{[^}]*\bbackground(?:-color)?:/)
+})

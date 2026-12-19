@@ -96,9 +96,7 @@ const mobileDrawerOpen = ref(false)
 function closeMobileDrawer() {
   mobileDrawerOpen.value = false
 }
-const platformThemeOverrides = computed(() => themeOverridesForPlatform(
-  isDarkTheme.value && (capabilities.isDesktop || !document.documentElement.classList.contains('platform-windows')),
-))
+const platformThemeOverrides = computed(() => themeOverridesForPlatform(isDarkTheme.value))
 const {
   sessions, sessionsLoading, sessionsLoadingMore, sessionsHasMore,
   sharedSessions, sharedSessionsLoading, sharedSessionsLoadingMore,

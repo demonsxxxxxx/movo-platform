@@ -29,6 +29,7 @@ test('dark selectors cover supported surfaces while light presentation stays Win
           assert.match(selector, /^html\.platform-windows:not\(\.theme-dark\)(?:\b|[\s.#:[>+~])/, `${file}: ${selector}`)
         } else {
           assert.match(selector, /^html(?:\.platform-desktop\.theme-dark|\.theme-dark)(?:\b|[\s.#:[>+~])/, `${file}: ${selector}`)
+          assert.doesNotMatch(selector, /:not\(\.platform-windows\)/, `${file}: ${selector}`)
         }
       }
     })

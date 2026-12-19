@@ -777,6 +777,7 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
   const hasSelectedSkill = !!input.selectedSkillId
   if (!text && !hasImages && !hasDocuments && !hasSelectedSkill) return
   if (!input.authToken || !input.userId || !input.mainId || input.mainId === 'default') {
+    input.onRejected?.()
     callbacks.onLoginRequired?.()
     return
   }
@@ -795,12 +796,12 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     if (!quota.ok || remaining <= 0) {
       if (!quota.ok) {
         pane.messages.push({ _id: nextMessageId(), role: 'assistant', content: chatRuntimeMessages.requestFailed[input.locale] })
-        setPaneRunning(pane, false)
-        return
+      } else {
+        pane.quotaNotice = quota.data?.spaceType === 'enterprise' ? 'enterprise' : 'personal'
       }
-      const isEnterprise = quota.data?.spaceType === 'enterprise'
-      pane.quotaNotice = isEnterprise ? 'enterprise' : 'personal'
+      pane.activeAuthToken = null
       setPaneRunning(pane, false)
+      input.onRejected?.()
       return
     }
     pane.quotaNotice = null
@@ -809,6 +810,7 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     if (pane.operationId !== operationId) return
     uploadedDocuments = await uploadDocuments(input.userId, input.documents, input.authToken)
   } catch (uploadErr) {
+    if (pane.operationId !== operationId) return
     pane.messages.push({
       _id: nextMessageId(),
       role: 'assistant',
@@ -816,6 +818,7 @@ async function sendMessage(key: string, input: SendInput, callbacks: RuntimeCall
     })
     setPaneRunning(pane, false)
     pane.activeAuthToken = null
+    input.onRejected?.()
     return
   }
   if (pane.operationId !== operationId) return

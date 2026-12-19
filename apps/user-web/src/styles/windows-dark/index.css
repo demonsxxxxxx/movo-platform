@@ -1,5 +1,4 @@
-/* Cross-platform desktop dark fixes plus Windows-only light presentation.
-   Dark selectors use platform-desktop; light selectors remain Windows-gated. */
+/* Shared dark surfaces and platform-specific desktop chrome. */
 @import './windows-desktop-theme.css';
 @import './windows-dark-utilities-theme.css';
 @import './windows-secondary-actions-theme.css';

@@ -14,6 +14,7 @@ defineProps<{
   scope: Scope
   loading: boolean
   loadingMore: boolean
+  failed: boolean
   hasMore: boolean
   activeIndex: number
 }>()
@@ -24,6 +25,7 @@ const emit = defineEmits<{
   (e: 'active-index', index: number): void
   (e: 'scroll', event: Event): void
   (e: 'load-more'): void
+  (e: 'retry'): void
 }>()
 const root = ref<HTMLElement | null>(null)
 defineExpose({ root })
@@ -130,11 +132,15 @@ function unavailableMessage(reason?: string) {
         </span>
         <ChevronForwardOutline v-if="skill.id === SKILL_MENU_ID" class="my-auto h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
       </button>
-      <div v-if="!loading && items.length === 0" class="px-4 py-8 text-center text-sm text-slate-400">
+      <div v-if="failed" role="status" class="flex items-center justify-between gap-3 px-4 py-3 text-sm text-amber-800">
+        {{ t(items.length ? 'composer.partialLoad' : 'composer.loadFailed') }}
+        <button type="button" class="shrink-0 text-blue-700 underline" @click="emit('retry')">{{ t('composer.retry') }}</button>
+      </div>
+      <div v-else-if="!loading && items.length === 0" class="px-4 py-8 text-center text-sm text-slate-400">
         {{ t('composer.noSkills') }}
       </div>
       <button
-        v-if="hasMore"
+        v-if="hasMore && !failed && !loading"
         type="button"
         class="mx-3 my-2 flex w-[calc(100%-24px)] items-center justify-center rounded-xl border border-slate-200 px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-wait disabled:opacity-60"
         :disabled="loadingMore"

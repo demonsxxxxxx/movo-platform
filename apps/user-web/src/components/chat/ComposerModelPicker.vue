@@ -46,7 +46,7 @@ defineExpose({ root })
   <button
     ref="trigger" :aria-expanded="open"
     type="button"
-    class="group flex h-7 max-w-[240px] items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-100"
+    class="model-trigger group flex h-7 max-w-[240px] items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-100"
     :class="[disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer', { 'effort-pill': policy }]"
     :title="modelLoadError || modelSelectorLabel"
     :disabled="disabled"

@@ -7,9 +7,9 @@ export interface PendingImage {
 }
 
 interface Options {
-  running: () => boolean
+  disabled: () => boolean
   onUnsupportedFiles: (names: string[]) => void
-  onImagePasted: () => void
+  onFilesTransferred: () => void
   focusInput: () => void
 }
 
@@ -43,41 +43,66 @@ export function useComposerAttachments(options: Options) {
     if (name.endsWith('.csv') || name.endsWith('.tsv')) return 'xlsx'
     return null
   }
-  function addImageFiles(files: File[]) {
-    for (const file of files) {
-      if (!(file.type || '').startsWith('image/')) continue
-      pendingImages.value.push({ file, previewUrl: URL.createObjectURL(file) })
-    }
+  function isImage(file: File) {
+    return file.type.startsWith('image/')
+  }
+  function addImage(file: File) {
+    pendingImages.value.push({ file, previewUrl: URL.createObjectURL(file) })
   }
   function onImageSelected(event: Event) {
     const input = event.target as HTMLInputElement
     if (!input.files?.length) return
-    addImageFiles(Array.from(input.files))
+    Array.from(input.files).filter(isImage).forEach(addImage)
     input.value = ''
   }
-  function onDocumentSelected(event: Event) {
-    const input = event.target as HTMLInputElement
-    if (!input.files?.length) return
+  function addDocumentFiles(files: File[]) {
     const unsupportedNames: string[] = []
-    for (const file of Array.from(input.files)) {
+    for (const file of files) {
       const kind = detectDocumentType(file)
       if (kind) pendingDocuments.value.push({ file, kind })
       else unsupportedNames.push(file.name)
     }
     if (unsupportedNames.length) options.onUnsupportedFiles(unsupportedNames)
+  }
+  function onDocumentSelected(event: Event) {
+    const input = event.target as HTMLInputElement
+    if (!input.files?.length) return
+    addDocumentFiles(Array.from(input.files))
     input.value = ''
   }
+  function addTransferredFiles(files: File[]) {
+    if (options.disabled()) return
+    const documents: File[] = []
+    for (const file of files) {
+      if (isImage(file)) addImage(file)
+      else documents.push(file)
+    }
+    addDocumentFiles(documents)
+    options.onFilesTransferred()
+    nextTick(options.focusInput)
+  }
   function onComposerPaste(event: ClipboardEvent) {
-    if (options.running()) return
-    const files = Array.from(event.clipboardData?.items || [])
-      .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+    const data = event.clipboardData
+    if (!data) return
+    const files = data.files?.length ? Array.from(data.files) : Array.from(data.items || [])
+      .filter(item => item.kind === 'file')
       .map(item => item.getAsFile())
-      .filter((file): file is File => Boolean(file))
+      .filter((file): file is File => file !== null)
     if (!files.length) return
     event.preventDefault()
-    options.onImagePasted()
-    addImageFiles(files)
-    nextTick(options.focusInput)
+    addTransferredFiles(files)
+  }
+  function onComposerDragOver(event: DragEvent) {
+    const data = event.dataTransfer
+    if (!data?.types.includes('Files')) return
+    event.preventDefault()
+    data.dropEffect = options.disabled() ? 'none' : 'copy'
+  }
+  function onComposerDrop(event: DragEvent) {
+    const data = event.dataTransfer
+    if (!data?.files.length) return
+    event.preventDefault()
+    addTransferredFiles(Array.from(data.files))
   }
 
   onBeforeUnmount(() => {
@@ -88,6 +113,6 @@ export function useComposerAttachments(options: Options) {
   return {
     pendingImages, pendingDocuments, imageInputRef, documentInputRef,
     revokePendingImage, removePendingImage, removePendingDocument,
-    onImageSelected, onDocumentSelected, onComposerPaste,
+    onImageSelected, onDocumentSelected, onComposerPaste, onComposerDragOver, onComposerDrop,
   }
 }

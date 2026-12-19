@@ -40,5 +40,5 @@ const message = computed(() => {
 .desktop-compatibility-notice--icon:hover .desktop-compatibility-notice__tooltip, .desktop-compatibility-notice--icon:focus-visible .desktop-compatibility-notice__tooltip { opacity:1; visibility:visible; }
 .desktop-compatibility-notice--inline { justify-content:flex-start; gap:8px; width:100%; padding:8px 10px; border-radius:10px; background:#fffbeb; color:#92400e; font-size:12px; line-height:1.5; }
 .desktop-compatibility-notice:not(.desktop-compatibility-notice--inline):focus-visible { outline:2px solid currentColor; border-radius:6px; }
-:global(html.theme-dark) .desktop-compatibility-notice--inline { background:#422006; color:#fcd34d; }
+:global(html.theme-dark .desktop-compatibility-notice--inline) { background:#422006; color:#fcd34d; }
 </style>

@@ -1,55 +1,55 @@
-/* Shared desktop and non-Windows web dark styles. */
+/* Shared dark styles for web and desktop. */
 /* Skills secondary views and dialogs follow the shared dark theme. */
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .inbox-card,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-summary,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .summary-card,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .version-card,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .updates,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .updates article,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback .replies,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback .replying,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .zip-dropzone {
+html.theme-dark .inbox-card,
+html.theme-dark .skill-summary,
+html.theme-dark .summary-card,
+html.theme-dark .version-card,
+html.theme-dark .updates,
+html.theme-dark .updates article,
+html.theme-dark .feedback .replies,
+html.theme-dark .feedback .replying,
+html.theme-dark .zip-dropzone {
   background: #1b2a40 !important;
   border-color: #3d5473 !important;
   color: #dce8f7 !important;
   box-shadow: none !important;
 }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .zip-dropzone.dragging,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .view-tabs button.active {
+html.theme-dark .zip-dropzone.dragging,
+html.theme-dark .view-tabs button.active {
   background: #274572 !important;
   border-color: #74a6f4 !important;
   color: #ecf4ff !important;
 }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .view-tabs button:hover { background: #273951 !important; color: #f0f6ff !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .sender-copy strong,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-name,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-summary strong,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .summary-row,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .children-section h3,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-heading strong,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .detail-section h3,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .preview-title,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .section-label,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .zip-dropzone strong,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment .meta strong { color: #eef5ff !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback .composer { background: #121e30 !important; border-color: #3d5473 !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback > header,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback .comments > section,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment.reply { border-color: #3d5473 !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment .body p,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment .reply-to,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .feedback .total,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .updates p,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .updates small,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-heading span { color: #acbfd8 !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment.highlighted { animation: none !important; background: #294872 !important; }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .detail-section p {
+html.theme-dark .view-tabs button:hover { background: #273951 !important; color: #f0f6ff !important; }
+html.theme-dark .sender-copy strong,
+html.theme-dark .skill-name,
+html.theme-dark .skill-summary strong,
+html.theme-dark .summary-row,
+html.theme-dark .children-section h3,
+html.theme-dark .skill-heading strong,
+html.theme-dark .detail-section h3,
+html.theme-dark .preview-title,
+html.theme-dark .section-label,
+html.theme-dark .zip-dropzone strong,
+html.theme-dark .comment .meta strong { color: #eef5ff !important; }
+html.theme-dark .feedback .composer { background: #121e30 !important; border-color: #3d5473 !important; }
+html.theme-dark .feedback > header,
+html.theme-dark .feedback .comments > section,
+html.theme-dark .comment.reply { border-color: #3d5473 !important; }
+html.theme-dark .comment .body p,
+html.theme-dark .comment .reply-to,
+html.theme-dark .feedback .total,
+html.theme-dark .updates p,
+html.theme-dark .updates small,
+html.theme-dark .skill-heading span { color: #acbfd8 !important; }
+html.theme-dark .comment.highlighted { animation: none !important; background: #294872 !important; }
+html.theme-dark .detail-section p {
   background: #17253a !important;
   color: #cad9ed !important;
 }
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .sender-avatar,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .skill-mark,
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .comment .avatar {
+html.theme-dark .sender-avatar,
+html.theme-dark .skill-mark,
+html.theme-dark .comment .avatar {
   background: #294c77 !important;
   color: #c9e0ff !important;
 }
