@@ -92,6 +92,24 @@ storage. The reaper checks at intervals of up to 30 seconds, so allow about 90
 seconds after the last turn before moving the conversation to the other host.
 Session-scoped approval grants are not retained after release.
 
+## Upgrading an existing shared deployment with Sandbox enabled
+
+The manager reads the shared root at `/runtime-data` through a read-only
+mount. New plugin containers mount the `plugin-archives` subdirectory of
+that same named volume read-only. Sandbox workspaces and package caches
+remain local to each host.
+
+Before switching, check for legacy `sandbox-runtimes` data in the old local
+volume and the shared root. Resolve any legacy state separately. Keep the NFS
+path stable: Docker retains the bind source of an existing named volume.
+
+On each host, drain sandbox tasks and replace the overlay. Keep the existing
+Compose files, environment and project name. Use `--profile sandbox` and
+`up -d --no-deps --no-build --force-recreate sandbox-manager`. A restart alone
+does not apply changed mounts. Retry the uploaded plugin's availability check
+and open its UI on both hosts. To roll back, restore the previous overlay and
+recreate the manager again. No chat reset or image rebuild is required.
+
 ## Acceptance
 
 1. Start host A with user traffic held. Complete `/admin/setup` only for a

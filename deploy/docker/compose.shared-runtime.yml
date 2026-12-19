@@ -15,3 +15,25 @@ services:
         target: /data/dsh-runtime
         bind:
           create_host_path: false
+
+  # Manager checks /runtime-data/plugin-archives, then Docker mounts that
+  # subpath by volume name in new plugin containers. Both must use the same NFS root.
+  sandbox-manager:
+    environment:
+      MOVO_SANDBOX_RUNTIME_VOLUME: "${MOVO_VOLUME_PREFIX:-movo}_shared-runtime-ro"
+    volumes:
+      - type: volume
+        source: shared-runtime-ro
+        target: /runtime-data
+        read_only: true
+        volume:
+          nocopy: true
+
+volumes:
+  shared-runtime-ro:
+    name: "${MOVO_VOLUME_PREFIX:-movo}_shared-runtime-ro"
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "${MOVO_SHARED_RUNTIME_ROOT:?set MOVO_SHARED_RUNTIME_ROOT}"
