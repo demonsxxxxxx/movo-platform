@@ -55,14 +55,14 @@ class PluginRuntimes:
             self._starting.add(lease_id)
         try:
             if self.permits and startup_guard:
-                permit = self.permits.acquire(lease_id, 'startup',
+                permit = self.permits.acquire(lease_id, 'startup', plugin_start=True,
                     ready=(lambda active: self.residents.available(f'plugin:{isolation_key}')) if self.residents else None,
                     reserve=(lambda: self.residents.claim(f'plugin:{isolation_key}')) if self.residents else None)
                 result = self._create(isolation_key, personal_space_key, lease_id)
                 self.permits.heartbeat(permit['token'], lease_id)
                 return {**result, 'startup_token': permit['token']}
             if self.scheduler:
-                with self.scheduler.slot(f'plugin-start:{lease_id}',
+                with self.scheduler.slot(f'plugin-start:{lease_id}', plugin_start=True,
                         ready=(lambda active: self.residents.available(f'plugin:{isolation_key}')) if self.residents else None,
                         reserve=(lambda: self.residents.claim(f'plugin:{isolation_key}')) if self.residents else None):
                     return self._create(isolation_key, personal_space_key, lease_id)

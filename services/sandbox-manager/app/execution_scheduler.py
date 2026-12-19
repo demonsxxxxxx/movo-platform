@@ -11,12 +11,16 @@ from typing import Callable
 from .settings_store import SettingsStore
 
 
+PLUGIN_START_LIMIT = 3
+
+
 @dataclass(eq=False)
 class Admission:
     key: str
     parent: str | None
     ready: Callable[[set[str]], bool] | None
     reserve: Callable[[], None] | None
+    plugin_start: bool
 
 
 class ExecutionScheduler:
@@ -30,6 +34,7 @@ class ExecutionScheduler:
         self._capacity = store.capacity(capacity)
         self._max_pending = store.max_pending(max_pending)
         self._active: set[str] = set()
+        self._plugin_starts = 0
         self._delegated: dict[str, str] = {}
         self._waiting: list[Admission] = []
 
@@ -86,6 +91,7 @@ class ExecutionScheduler:
 
     def _eligible(self, entry):
         return (entry.key not in self._active
+                and (not entry.plugin_start or self._plugin_starts < PLUGIN_START_LIMIT)
                 and (entry.parent is None or entry.parent in self._active)
                 and (self._running() < self._capacity or self._credit(entry))
                 and (entry.ready is None or entry.ready(set(self._active))))
@@ -96,11 +102,14 @@ class ExecutionScheduler:
         if self._credit(entry):
             self._delegated[entry.key] = entry.parent
         self._active.add(entry.key)
+        if entry.plugin_start:
+            self._plugin_starts += 1
 
     @contextmanager
     def slot(self, key: str, timeout: float = 20, *, parent: str | None = None,
-             ready: Callable[[set[str]], bool] | None = None, cancelled=None, reserve=None):
-        entry = Admission(key, parent, ready, reserve)
+             ready: Callable[[set[str]], bool] | None = None, cancelled=None, reserve=None,
+             plugin_start: bool = False):
+        entry = Admission(key, parent, ready, reserve, plugin_start)
         started = monotonic()
         deadline = started + timeout
         with self._condition:
@@ -142,6 +151,8 @@ class ExecutionScheduler:
         finally:
             with self._condition:
                 self._active.remove(key)
+                if entry.plugin_start:
+                    self._plugin_starts -= 1
                 self._delegated.pop(key, None)
                 # A cancelled parent must not make its still-running children free.
                 for child, owner in list(self._delegated.items()):
