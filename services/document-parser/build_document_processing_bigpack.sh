@@ -222,8 +222,13 @@ apt-get install -y --no-install-recommends \
   ca-certificates \
   curl \
   fontconfig \
+  poppler-utils \
   fonts-wqy-zenhei \
   fonts-noto-cjk \
+  fonts-liberation2 \
+  fonts-crosextra-carlito \
+  fonts-crosextra-caladea \
+  fonts-dejavu-core \
   libgl1 \
   libglib2.0-0 \
   libgomp1 \

@@ -28,6 +28,11 @@
           </template>
           {{ t('legacy.download') }}
         </n-button>
+        <PreviewRegenerateAction
+          v-if="document && (document.previewStatus !== 'failed' || document.previewKey)"
+          :key="document.id" :document-id="document.id" :file-ext="document.fileExt"
+          :preview-status="document.previewStatus" @queued="reload"
+        />
       </n-space>
     </Teleport>
 
@@ -44,6 +49,15 @@
               <n-button type="primary" secondary @click="reload">{{ t('legacy.refresh_manually') }}</n-button>
             </section>
           </template>
+
+          <section v-else-if="document?.previewStatus === 'failed' && !document.previewKey" class="converting-preview">
+            <n-empty :description="document.previewError || t('preview.failed')">
+              <template #extra>
+                <PreviewRegenerateAction inline :key="document.id" :document-id="document.id"
+                  :file-ext="document.fileExt" :preview-status="document.previewStatus" @queued="reload" />
+              </template>
+            </n-empty>
+          </section>
 
           <template v-else-if="errorText">
             <n-empty :description="errorText">
@@ -346,6 +360,9 @@ import NativeDocumentPreview from '@/components/NativeDocumentPreview.vue';
 import ContinuousPdfPreview from '@/components/ContinuousPdfPreview.vue';
 import { useAuthStore } from '@/stores/auth';
 import { loadPdfjs } from '@/utils/pdfjs';
+import { useMessage } from 'naive-ui';
+import PreviewRegenerateAction from './PreviewRegenerateAction.vue';
+import { shouldPollDocument, previewPending } from './documentPolling';
 
 interface DisplayChunkItem extends KnowledgeDocumentChunkItem {
   chunkIds: string[];
@@ -354,6 +371,10 @@ interface DisplayChunkItem extends KnowledgeDocumentChunkItem {
 
 const route = useRoute();
 const router = useRouter();
+const message = useMessage();
+let loadSequence = 0;
+let chunksSequence = 0;
+let targetSequence = 0;
 const authStore = useAuthStore();
 const loading = ref(false);
 const document = ref<KnowledgeDocumentItem | null>(null);
@@ -578,6 +599,7 @@ async function loadChunks() {
   if (!documentId.value) {
     return;
   }
+  const sequence = ++chunksSequence;
   chunksLoading.value = true;
   try {
     const result = await fetchKnowledgeDocumentChunks(documentId.value, {
@@ -586,6 +608,7 @@ async function loadChunks() {
       keyword: chunkKeyword.value.trim(),
       chunkStage,
     });
+    if (sequence !== chunksSequence) return;
     const items = result.items;
     if (targetChunk.value && !items.some((item) => item.chunkId === targetChunk.value?.chunkId)) {
       chunks.value = [targetChunk.value, ...items];
@@ -594,37 +617,38 @@ async function loadChunks() {
     }
     chunkPagination.total = result.total;
   } catch (error) {
+    if (sequence !== chunksSequence) return;
     window.alert(readError(error, t('legacy.failed_to_load_segments')));
   } finally {
-    chunksLoading.value = false;
+    if (sequence === chunksSequence) chunksLoading.value = false;
   }
 }
 
 async function loadTargetChunk() {
+  const sequence = ++targetSequence;
+  targetChunk.value = null;
   if (!documentId.value || !targetChunkId.value) {
-    targetChunk.value = null;
+    targetChunkLoading.value = false;
     return;
   }
   targetChunkLoading.value = true;
   try {
-    targetChunk.value = await fetchKnowledgeDocumentChunk(documentId.value, targetChunkId.value, chunkStage);
+    const chunk = await fetchKnowledgeDocumentChunk(documentId.value, targetChunkId.value, chunkStage);
+    if (sequence !== targetSequence) return;
+    targetChunk.value = chunk;
     const exists = chunks.value.some((item) => item.chunkId === targetChunk.value?.chunkId);
     if (targetChunk.value && !exists) {
       chunks.value = [targetChunk.value, ...chunks.value];
     }
   } catch (error) {
-    console.warn('target chunk load failed', error);
-    targetChunk.value = null;
+    if (sequence === targetSequence) console.warn('target chunk load failed', error);
   } finally {
-    targetChunkLoading.value = false;
+    if (sequence === targetSequence) targetChunkLoading.value = false;
   }
 }
 
 function openChunksPanel() {
   activePanel.value = 'chunks';
-  if (!chunks.value.length && !chunksLoading.value) {
-    void loadChunks();
-  }
   if (document.value?.chunkStatus !== 'succeeded' && document.value?.parseStatus !== 'failed') {
     startPolling();
   }
@@ -644,7 +668,7 @@ async function applySourceTarget() {
     return;
   }
   activePanel.value = 'chunks';
-  await loadTargetChunk();
+  if (targetChunkId.value && targetChunk.value?.chunkId !== targetChunkId.value) await loadTargetChunk();
   await nextTick();
   scrollToTargetChunk();
 }
@@ -666,28 +690,30 @@ function stopPolling() {
   }
 }
 
-function shouldPollDocument(doc: KnowledgeDocumentItem) {
-  const previewPending = ['pending', 'queued', 'running'].includes(doc.previewStatus);
-  const chunksPending = activePanel.value === 'chunks'
-    && doc.parseStatus !== 'failed'
-    && doc.chunkStatus !== 'succeeded'
-    && doc.chunkStatus !== 'failed';
-  return previewPending || chunksPending;
-}
-
 function startPolling() {
   if (pollTimer.value !== null) {
     return;
   }
-  pollTimer.value = window.setInterval(async () => {
+  let requestInFlight = false;
+  const timer = window.setInterval(async () => {
+    if (requestInFlight) return;
+    requestInFlight = true;
+    const id = documentId.value;
     try {
-      const doc = await fetchKnowledgeDocument(documentId.value);
+      const doc = await fetchKnowledgeDocument(id);
+      if (pollTimer.value !== timer || documentId.value !== id) return;
+      const previewWasPending = previewPending(document.value?.previewStatus);
+      const chunksWerePending = document.value?.chunkStatus !== 'succeeded';
       document.value = doc;
-      if (isConverting.value && (doc.previewStatus === 'succeeded' || doc.previewStatus === 'failed')) {
-        isConverting.value = false;
-        void reload();
+      if ((isConverting.value || previewWasPending) && (doc.previewStatus === 'succeeded' || doc.previewStatus === 'failed')) {
+        if (doc.previewKey) {
+          if (doc.previewStatus === 'succeeded') message.success(t('preview.regenerated'));
+          else message.error(t('preview.failed'));
+        }
+        await reload();
+        return;
       }
-      if (activePanel.value === 'chunks' && doc.chunkStatus === 'succeeded') {
+      if (chunksWerePending && activePanel.value === 'chunks' && doc.chunkStatus === 'succeeded') {
         void loadChunks();
       }
       if (!shouldPollDocument(doc)) {
@@ -695,11 +721,14 @@ function startPolling() {
       }
     } catch (error) {
       console.error(error);
+    } finally {
+      requestInFlight = false;
     }
   }, 5000);
+  pollTimer.value = timer;
 }
 
-async function loadBlob() {
+async function loadBlob(sequence: number) {
   isConverting.value = false;
   try {
     revokeObjectUrl();
@@ -707,32 +736,35 @@ async function loadBlob() {
       const status = document.value?.previewStatus;
       const convertedOfficeFile = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx']
         .includes(String(document.value?.fileExt || '').toLowerCase());
-      if (convertedOfficeFile && ['pending', 'queued', 'running'].includes(String(status))) {
+      if (convertedOfficeFile && !document.value?.previewKey && previewPending(status)) {
         isConverting.value = true;
         startPolling();
         return;
       }
-      if (convertedOfficeFile && status === 'failed') {
+      if (convertedOfficeFile && !document.value?.previewKey && status === 'failed') {
         throw new Error(document.value?.previewError || t('additional.failed_to_generate_preview_file'));
       }
-      objectUrl.value = knowledgeDocumentPreviewUrl(documentId.value);
+      objectUrl.value = knowledgeDocumentPreviewUrl(documentId.value) + '?revision=' + encodeURIComponent(document.value?.previewUpdatedAt || '');
       return;
     }
     const response = await apiClient.get<Blob>(`/api/knowledge/documents/${documentId.value}/preview`, {
       responseType: 'blob',
       timeout: 120000,
     });
+    if (sequence !== loadSequence) return;
     const blob = response.data;
     objectUrl.value = URL.createObjectURL(blob);
     if (previewKind.value === 'text' || previewKind.value === 'markdown' || previewKind.value === 'html') {
-      textContent.value = await blob.text();
+      const text = await blob.text();
+      if (sequence === loadSequence) textContent.value = text;
     } else {
       textContent.value = '';
     }
   } catch (error) {
+    if (sequence !== loadSequence) return;
     if (axios.isAxiosError(error) && error.response?.status === 409) {
       const status = document.value?.previewStatus;
-      if (status === 'pending' || status === 'queued' || status === 'running') {
+      if (previewPending(status)) {
         isConverting.value = true;
         startPolling();
         return;
@@ -743,6 +775,8 @@ async function loadBlob() {
 }
 
 async function reload() {
+  stopPolling();
+  const sequence = ++loadSequence;
   if (!documentId.value) {
     errorText.value = t('additional.invalid_document_id');
     return;
@@ -750,23 +784,24 @@ async function reload() {
   loading.value = true;
   errorText.value = '';
   try {
-    document.value = await fetchKnowledgeDocument(documentId.value);
+    const detail = await fetchKnowledgeDocument(documentId.value);
+    if (sequence !== loadSequence) return;
+    document.value = detail;
+    if (shouldPollDocument(document.value)) startPolling();
   } catch (error) {
+    if (sequence !== loadSequence) return;
     errorText.value = readError(error, t('additional.failed_to_load_document_details'));
     loading.value = false;
     return;
   }
 
   try {
-    if (targetChunkId.value && !targetChunk.value) {
-      await loadTargetChunk();
-    }
-    await loadBlob();
     await applySourceTarget();
+    if (sequence === loadSequence) await loadBlob(sequence);
   } catch (error) {
-    errorText.value = readError(error, t('additional.failed_to_load_document_preview'));
+    if (sequence === loadSequence) errorText.value = readError(error, t('additional.failed_to_load_document_preview'));
   } finally {
-    loading.value = false;
+    if (sequence === loadSequence) loading.value = false;
   }
 }
 
@@ -834,6 +869,9 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => {
   // Reset teleport readiness to clean up injected header elements and avoid duplication on navigation
+  loadSequence++;
+  chunksSequence++;
+  targetSequence++;
   headerTeleportReady.value = false;
   revokeObjectUrl();
   stopPolling();
@@ -846,8 +884,10 @@ watch(activePanel, (value) => {
 });
 
 watch(
-  () => [route.query.chunkId, route.query.pageNo],
+  [targetChunkId, () => route.query.pageNo],
   () => {
+    if (document.value?.id !== documentId.value) return;
+    if (!targetChunkId.value) void loadTargetChunk();
     void applySourceTarget();
   },
 );
@@ -856,10 +896,18 @@ watch(documentId, (next, previous) => {
   if (!next || next === previous) {
     return;
   }
+  document.value = null;
+  chunksSequence++;
+  targetSequence++;
+  chunksLoading.value = false;
+  targetChunkLoading.value = false;
+  isConverting.value = false;
+  revokeObjectUrl();
   chunks.value = [];
   targetChunk.value = null;
   chunkPagination.page = 1;
   chunkPagination.total = 0;
+  if (activePanel.value === 'chunks') void loadChunks();
   void reload();
 });
 </script>

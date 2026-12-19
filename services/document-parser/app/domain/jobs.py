@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 JobStatus = Literal["queued", "running", "succeeded", "failed"]
@@ -88,6 +88,15 @@ class RetrievalSearchRequest(BaseModel):
     retrievalMode: Literal["vector", "hybrid"] | None = None
     filters: dict = Field(default_factory=dict)
     rerank: bool | None = None
+
+    @field_validator("filters")
+    @classmethod
+    def validate_document_ids(cls, filters: dict) -> dict:
+        if "documentIds" in filters:
+            ids = filters["documentIds"]
+            if not isinstance(ids, list) or not all(isinstance(item, str) and item.strip() for item in ids):
+                raise ValueError("filters.documentIds must be a list of non-empty document IDs")
+        return filters
 
 
 class PreviewConvertJobResponse(BaseModel):

@@ -23,6 +23,7 @@ class _Collection:
             if row["main_id"] == query["main_id"]
             and row["chunk_stage"] == query["chunk_stage"]
             and ("knowledge_base_id" not in query or row["knowledge_base_id"] == query["knowledge_base_id"])
+            and ("document_id" not in query or row["document_id"] in query["document_id"]["$in"])
             and any(value in row["search_identifiers"] for value in query["search_identifiers"]["$in"])
         ])
 
@@ -95,4 +96,25 @@ def test_denied_rows_do_not_crowd_out_later_authorized_exact_row(monkeypatch):
         item for item in items if item["documentId"] == "allowed"
     ])
     result = retrieval.exact_identifier_candidates("PX2024001", main_id="tenant", user_id="user", knowledge_base_id="kb", limit=1)
+    assert [item["chunkId"] for item in result] == ["answer"]
+
+
+def test_selected_documents_limit_the_exact_lookup_before_the_scan_budget(monkeypatch):
+    row = {"main_id": "tenant", "knowledge_base_id": "kb", "chunk_stage": "rag", "search_identifiers": ["PX2024001"]}
+    db = _Db([{**row, "document_id": "other", "chunk_id": str(i)} for i in range(1000)] + [
+        {**row, "document_id": "denied", "chunk_id": "hidden"},
+        {**row, "document_id": "selected", "chunk_id": "answer"},
+    ])
+    monkeypatch.setattr(retrieval, "get_db", lambda: db)
+
+    def authorize(items, *, main_id, user_id):
+        assert (main_id, user_id) == ("tenant", "user")
+        assert [item["documentId"] for item in items] == ["denied", "selected"]
+        return [item for item in items if item["documentId"] != "denied"]
+
+    monkeypatch.setattr(retrieval.knowledge_retrieval_access_policy, "filter_candidates", authorize)
+    result = retrieval.exact_identifier_candidates(
+        "PX2024001", main_id="tenant", user_id="user", knowledge_base_id="kb",
+        document_ids=["denied", "selected"], limit=1,
+    )
     assert [item["chunkId"] for item in result] == ["answer"]

@@ -15,6 +15,8 @@ from app.api.deps import get_current_admin_user
 from app.api.time_utils import utc_iso
 from app.core.config import settings
 from app.core.db import get_db
+from app.core.report_capacity import report_slot
+from app.services.department_counts import member_counts
 from app.core.product_edition import assert_member_capacity
 from app.core.quota_policy import USER_QUOTA_OVERRIDE_COLLECTION, USER_QUOTA_POLICY_COLLECTION
 from app.core.security import hash_password
@@ -89,7 +91,7 @@ async def _write_audit(main_id: str, operator: str, action: str, target_type: st
 async def _all_departments(main_id: str) -> list[dict]:
     db = get_db()
     cursor = db[DEPARTMENT_COLLECTION].find({"main_id": main_id}).sort("created_at", 1)
-    return await cursor.to_list(length=5000)
+    return await cursor.to_list(length=None)
 
 
 def _dept_tree(rows: list[dict], user_count_map: dict[str, int]) -> list[dict[str, Any]]:
@@ -240,24 +242,8 @@ async def get_department_tree(current_user: dict = Depends(get_current_admin_use
     main_id = _main_id(current_user)
     db = get_db()
     departments = await _all_departments(main_id)
-    rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id}).to_list(length=20000)
-    dept_scope_map = {
-        str(department.get("_id")): {
-            str(department.get("_id")),
-            *(str(row.get("_id")) for row in departments if str(department.get("_id")) in (row.get("path_ids") or [])),
-        }
-        for department in departments
-    }
-    user_ids_by_dept: dict[str, set[str]] = {dept_id: set() for dept_id in dept_scope_map}
-    for rel in rel_rows:
-        org_id = str(rel.get("org_id", ""))
-        user_id = str(rel.get("user_id") or "")
-        if not org_id or not user_id:
-            continue
-        for dept_id, scoped_dept_ids in dept_scope_map.items():
-            if org_id in scoped_dept_ids:
-                user_ids_by_dept.setdefault(dept_id, set()).add(user_id)
-    user_count_map = {dept_id: len(user_ids) for dept_id, user_ids in user_ids_by_dept.items()}
+    rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id}, {"org_id": 1, "user_id": 1}).to_list(length=None)
+    user_count_map = member_counts(departments, rel_rows)
     return _dept_tree(departments, user_count_map)
 
 
@@ -421,14 +407,17 @@ async def delete_department(department_id: str, current_user: dict = Depends(get
     return {"success": True}
 
 
-@router.get("/users")
+@router.get("/users", dependencies=[Depends(report_slot)])
 async def list_users(
     current_user: dict = Depends(get_current_admin_user),
     departmentId: str | None = Query(default=None),
     keyword: str | None = Query(default=None),
     statusFilter: str | None = Query(default=None),
     sourceFilter: str | None = Query(default=None),
-) -> list[dict[str, Any]]:
+    page: int | None = Query(None, ge=1),
+    pageSize: int = Query(20, ge=1, le=200),
+) -> list[dict[str, Any]] | dict[str, Any]:
+    from app.services.member_page import literal_search, members
     main_id = _main_id(current_user)
     db = get_db()
     query: dict[str, Any] = {"main_id": main_id}
@@ -437,22 +426,22 @@ async def list_users(
     if sourceFilter:
         query["source"] = sourceFilter
     if keyword:
-        regex = {"$regex": keyword.strip(), "$options": "i"}
-        query["$or"] = [{"name": regex}, {"mobile": regex}, {"email": regex}, {"login_name": regex}]
+        regex = literal_search(keyword)
+        query["$or"] = [{"name": regex}, {"mobile": regex}, {"email": regex}, {"login_name": regex}, {"employee_no": regex}]
     if departmentId:
         dept_filter_ids = [departmentId]
         child_rows = await db[DEPARTMENT_COLLECTION].find(
             {"main_id": main_id, "path_ids": departmentId},
             {"_id": 1},
-        ).to_list(length=5000)
+        ).to_list(length=None)
         dept_filter_ids.extend(str(row["_id"]) for row in child_rows)
-        rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id, "org_id": {"$in": dept_filter_ids}}).to_list(length=20000)
+        rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id, "org_id": {"$in": dept_filter_ids}}).to_list(length=None)
         user_ids = [row.get("user_id") for row in rel_rows]
         query["_id"] = {"$in": [ObjectId(uid) for uid in user_ids if ObjectId.is_valid(uid)]} if user_ids else {"$in": []}
-    users = await db[USER_COLLECTION].find(query).sort("updated_at", -1).to_list(length=5000)
-    deps = await db[DEPARTMENT_COLLECTION].find({"main_id": main_id}).to_list(length=5000)
+    users, total = await members(db[USER_COLLECTION], query, page, pageSize)
+    deps = await db[DEPARTMENT_COLLECTION].find({"main_id": main_id}).to_list(length=None)
     dep_map = {str(item["_id"]): item.get("name", "") for item in deps}
-    rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id}).to_list(length=20000)
+    rel_rows = await db[USER_ORG_REL_COLLECTION].find({"main_id": main_id, "user_id": {"$in": [str(u["_id"]) for u in users]}}).to_list(length=None)
     primary_map: dict[str, str] = {}
     for rel in rel_rows:
         if rel.get("is_primary"):
@@ -480,7 +469,7 @@ async def list_users(
             field_key = str(value_row.get("field_key") or "")
             if user_id and field_key:
                 custom_value_map.setdefault(user_id, {})[field_key] = value_row.get("value")
-    return [
+    rows = [
         {
             "id": str(row["_id"]),
             "name": row.get("name", ""),
@@ -499,6 +488,7 @@ async def list_users(
         }
         for row in users
     ]
+    return rows if total is None else {"items": rows, "total": total}
 
 
 async def _upsert_user_relations(main_id: str, user_id: str, primary_dept_id: str, department_ids: list[str]) -> None:

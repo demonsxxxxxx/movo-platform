@@ -21,6 +21,9 @@ def search_knowledge(request: RetrievalSearchRequest) -> dict[str, Any]:
     retrieval = dict(config.get("retrieval") or {})
     mode = request.retrievalMode or str(retrieval.get("mode") or "vector")
     top_n = int(request.topN or retrieval.get("topN") or 10)
+    document_ids = request.filters.get("documentIds")
+    if document_ids == []:
+        return {"query": request.query, "retrievalMode": mode, "topN": top_n, "items": [], "total": 0}
     candidate_top_k = int(request.candidateTopK or retrieval.get("candidateTopK") or max(top_n, 50))
     score_threshold = float(retrieval.get("scoreThreshold") or 0)
     query_vector = embed_query(request.query, config)
@@ -32,6 +35,7 @@ def search_knowledge(request: RetrievalSearchRequest) -> dict[str, Any]:
         main_id=request.mainId,
         user_id=request.userId,
         knowledge_base_id=request.knowledgeBaseId,
+        document_ids=document_ids,
         mode=mode,
         top_n=top_n,
         candidate_top_k=candidate_top_k,
@@ -41,8 +45,10 @@ def search_knowledge(request: RetrievalSearchRequest) -> dict[str, Any]:
     trace_stage("authorized_candidates", candidates)
     exact = exact_identifier_candidates(
         request.query, main_id=request.mainId, user_id=request.userId,
-        knowledge_base_id=request.knowledgeBaseId,
+        knowledge_base_id=request.knowledgeBaseId, document_ids=document_ids,
     )
+    if document_ids is not None:
+        exact = [item for item in exact if item.get("documentId") in document_ids]
     trace_stage("lexical_candidates", exact)
     candidates = fuse_candidate_sources(distinct_chunks(candidates), exact)
     use_rerank = bool((retrieval.get("rerank") or {}).get("enabled", False)) if request.rerank is None else bool(request.rerank)
@@ -78,8 +84,10 @@ def _search_authorized_candidates(
     candidate_top_k: int,
     max_candidate_scan: int,
     score_threshold: float,
+    document_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Scan tenant-ranked candidates in pages and authorize each page in bulk."""
+    document_scope = set(document_ids) if document_ids is not None else None
     target = max(top_n, candidate_top_k)
     page_size = min(500, max(50, candidate_top_k))
     scan_limit = max(page_size, max_candidate_scan)
@@ -92,13 +100,16 @@ def _search_authorized_candidates(
             query=query,
             main_id=main_id,
             knowledge_base_id=knowledge_base_id,
+            document_ids=document_ids,
             mode=mode,
             limit=limit,
             offset=offset,
             score_threshold=score_threshold,
         )
+        # Text filters may match tokenized IDs. Count only exact IDs toward the page target.
+        in_scope = raw if document_scope is None else [item for item in raw if item.get("documentId") in document_scope]
         authorized.extend(knowledge_retrieval_access_policy.filter_candidates(
-            raw, main_id=main_id, user_id=user_id,
+            in_scope, main_id=main_id, user_id=user_id,
         ))
         if len(authorized) >= target or len(raw) < limit:
             break

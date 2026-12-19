@@ -1,3 +1,4 @@
+import { previewMessages } from './modules/preview';
 import { presentationAvailabilityMessages } from './modules/presentationAvailability';
 import { auditExportMessages } from './modules/auditExport';
 import { additionalMessages } from './additionalMessages';
@@ -21,6 +22,7 @@ export const messages = {
   'enterpriseLogin.failed': { 'zh-CN': '未能登录组织后台。请确认已连接内网，并核对管理员资格。', 'en-US': 'Could not sign in to the admin console. Check your corporate network and admin eligibility.' },
   'enterpriseLogin.recovery': { 'zh-CN': '系统管理员应急登录', 'en-US': 'System administrator recovery sign-in' },
   ...departmentImportMessages,
+  ...previewMessages,
   ...presentationAvailabilityMessages,
   ...auditExportMessages,
   'provider.openai': { 'zh-CN': 'OpenAI', 'en-US': 'OpenAI' },
