@@ -35,7 +35,7 @@ async def resolve_session_user(authorization: str | None) -> dict:
     return await resolve_session_by_id(token_id)
 
 
-async def resolve_session_by_id(token_id: str) -> dict:
+async def resolve_session_by_id(token_id: str, *, record_activity: bool = True) -> dict:
     """Recheck a session after its caller's authentication has been verified."""
     settings = get_settings()
     db = get_db()
@@ -82,5 +82,6 @@ async def resolve_session_by_id(token_id: str) -> dict:
     if not user_doc:
         raise HTTPException(status_code=401, detail="user_not_found")
 
-    await record_session_activity(db, session_doc, now)
+    if record_activity:
+        await record_session_activity(db, session_doc, now)
     return {"session": session_doc, "user": user_doc, "main_id": main_id}

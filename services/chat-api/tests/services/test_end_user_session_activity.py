@@ -34,6 +34,20 @@ def identity(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_background_recheck_validates_identity_without_recording_activity(identity):
+    db, session, user = identity
+    result = await auth.resolve_session_by_id('token-id', record_activity=False)
+    assert result == {'session': session, 'user': user, 'main_id': 'tenant'}
+    db['end_user_sessions'].find_one.assert_awaited_once_with({'token_id': 'token-id', 'status': 'active'})
+    db['end_users'].find_one.assert_awaited_once()
+    db['end_users'].find_one.return_value = None
+    with pytest.raises(HTTPException) as denied:
+        await auth.resolve_session_by_id('token-id', record_activity=False)
+    assert denied.value.status_code == 401
+    db['end_user_sessions'].update_one.assert_not_awaited()
+
+
+@pytest.mark.anyio
 async def test_activity_write_timeout_does_not_reject_valid_identity(identity):
     db, session, user = identity
     db['end_user_sessions'].update_one.side_effect = NetworkTimeout('test activity write timeout')

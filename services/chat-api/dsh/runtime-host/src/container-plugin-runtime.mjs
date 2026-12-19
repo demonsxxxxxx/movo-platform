@@ -168,7 +168,8 @@ export class ContainerPluginRuntimePool {
   get(runtimeId) {
     return this.#byRuntime.get(runtimeId)
   }
-  upgradeTarget(entry, path) {
+  upgradeTarget(entry, path, socket) {
+    if (!this.#reaper.trackPluginPage(entry, socket)) return
     return { url: `ws://${entry.host}:${entry.port}${path}`,
       headers: { authorization: `Bearer ${entry.token}` } }
   }
@@ -331,7 +332,9 @@ export class ContainerPluginRuntimePool {
       return
     }
     const kind = parts[3]
-    this.#reaper.touch(entry)
+    // The Connector polls even with no browser attached. The page socket
+    // or the active tool owns the lease, never the credential exchange.
+    if (kind !== 'enterprise-credential') this.#reaper.touch(entry)
     if (kind === 'enterprise-credential' || kind === 'enterprise-turn') {
       response.setHeader('cache-control', 'no-store')
       if (request.method !== 'POST' || request.url !== `/v1/sandbox-relay/${entry.lease_id}/${kind}`) {

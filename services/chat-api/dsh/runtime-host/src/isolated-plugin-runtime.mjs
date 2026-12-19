@@ -152,7 +152,8 @@ export class IsolatedPluginRuntimePool {
   }
 
   get(runtimeId) { return this.#byRuntime.get(runtimeId) }
-  upgradeTarget(entry, path) {
+  upgradeTarget(entry, path, socket) {
+    if (!this.#reaper.trackPluginPage(entry, socket)) return
     return { url: `ws://127.0.0.1:${entry.port}${path}`,
       headers: { authorization: `Bearer ${entry.token}` } }
   }

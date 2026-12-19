@@ -1,7 +1,35 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import test from 'node:test'
 
 import { RuntimeIdleReaper } from '../src/runtime-idle-reaper.mjs'
+
+test('only the final plugin page disconnect starts the idle countdown', async t => {
+  const removed = []
+  const entry = {}
+  const reaper = new RuntimeIdleReaper({ idleMs: 900_000, onIdle: item => removed.push(item) })
+  t.after(() => reaper.stop())
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000 })
+  reaper.add(entry)
+  const first = new EventEmitter()
+  const second = new EventEmitter()
+  reaper.trackPluginPage(entry, first)
+  reaper.trackPluginPage(entry, second)
+  t.mock.timers.tick(910_000)
+  first.emit('close')
+  t.mock.timers.tick(910_000)
+  await reaper.sweep()
+  assert.equal(await reaper.reclaimOne(), false)
+  assert.deepEqual(removed, [])
+  second.emit('close')
+  t.mock.timers.tick(899_999)
+  await reaper.sweep()
+  assert.deepEqual(removed, [])
+  t.mock.timers.tick(1)
+  await reaper.sweep()
+  assert.deepEqual(removed, [entry])
+  assert.equal(reaper.trackPluginPage(entry, new EventEmitter()), false)
+})
 
 test('reaps idle leases and preserves an active request', async () => {
   const removed = []

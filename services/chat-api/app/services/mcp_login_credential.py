@@ -136,7 +136,8 @@ async def redeem_runtime_credential(settings: Any, grant: str, isolation: str) -
     except (jwt.PyJWTError, ValueError, TypeError, RecursionError, OverflowError):
         raise HTTPException(401, "mcp_login_required") from None
 
-    resolved = await resolve_session_by_id(claims["sid"])
+    # A plugin can poll without an open page. Revalidate without marking the user active.
+    resolved = await resolve_session_by_id(claims["sid"], record_activity=False)
     encrypted = credential_for_grant(resolved, claims)
     # A disabled/uninstalled plugin must not redeem credentials already granted at launch.
     from app.dsh_runtime.profile.plugins import MongoPluginCatalog

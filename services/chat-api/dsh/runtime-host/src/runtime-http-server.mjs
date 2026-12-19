@@ -112,7 +112,8 @@ export class RuntimeHttpServer {
       const isolated = this.#isolated.get(runtimeId)
       if (isolated) {
         if (isolated.runtime?.isolationKey.startsWith(MCP_TURN_PREFIX)) { rejectUpgrade(socket, 404); return }
-        const target = this.#isolated.upgradeTarget(isolated, request.url)
+        const target = this.#isolated.upgradeTarget(isolated, request.url, socket)
+        if (!target) { rejectUpgrade(socket, 503); return }
         proxyPluginUiSocket(request, socket, head, target)
         return
       }
