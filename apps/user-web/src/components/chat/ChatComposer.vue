@@ -89,6 +89,7 @@ const skillPickerRef = ref<InstanceType<typeof ComposerSkillPicker> | null>(null
 const isComposingText = ref(false)
 const {
   open: skillPickerOpen, loading: skillPickerLoading, loadingMore: skillPickerLoadingMore,
+  loadFailed: skillPickerFailed,
   scope: skillPickerScope, hasMore: skillPickerHasMore, items: skillPickerItems,
   view: skillPickerView, backToCommands: backToComposerCommands,
   activeIndex: activeSkillIndex, selectedSkill, close: closeSkillPicker,
@@ -117,13 +118,13 @@ function onComposerInput() {
 const {
   pendingImages, pendingDocuments, imageInputRef, documentInputRef,
   revokePendingImage, removePendingImage, removePendingDocument,
-  onImageSelected, onDocumentSelected, onComposerPaste,
+  onImageSelected, onDocumentSelected, onComposerPaste, onComposerDragOver, onComposerDrop,
 } = useComposerAttachments({
-  running: () => props.running,
+  disabled: () => props.running || !!props.blocked,
   onUnsupportedFiles: names => message.error(t('composer.unsupportedFiles', {
     names: names.join(locale.value === 'zh' ? '、' : ', '),
   })),
-  onImagePasted: () => {
+  onFilesTransferred: () => {
     closeSkillPicker()
     closeAttachmentMenu()
   },
@@ -295,7 +296,7 @@ async function sendMessage() {
   mentions.close()
   mentions.selected.value = []
   const imageFiles = pendingImages.value.map((item) => item.file)
-  const documentFiles = pendingDocuments.value.map((item) => ({ ...item }))
+  const documentFiles = [...pendingDocuments.value]
   const skill = selectedSkill.value
   const text = skill?.entryKind === 'command'
     ? `/${skill.name}${rawText.trim() ? ` ${rawText.trim()}` : ''}`
@@ -322,6 +323,7 @@ async function sendMessage() {
     modelId: props.selectedModelId || undefined,
     reasoningLevel: reasoningLevel.value || undefined,
     onRejected: () => {
+      if (user !== props.userId || session !== props.sessionId) return
       userInput.value = userInput.value ? `${rawText}\n\n${userInput.value}` : rawText
       pendingImages.value.push(...imageFiles.map((file) => ({ file, previewUrl: URL.createObjectURL(file) })))
       pendingDocuments.value.push(...documentFiles)
@@ -395,6 +397,8 @@ watch(() => props.allowKnowledge, (allowed) => {
 
   <div
     class="composer-dock"
+    @dragover="onComposerDragOver"
+    @drop="onComposerDrop"
     :class="isNewSessionView
       ? 'composer-dock--new absolute inset-x-0 top-1/2 -translate-y-1/2 w-full px-4 z-10'
       : 'composer-dock--active shrink-0 w-full bg-white pt-2 pb-6 px-4 border-t border-gray-100'"
@@ -431,6 +435,8 @@ watch(() => props.allowKnowledge, (allowed) => {
           :scope="skillPickerScope"
           :loading="skillPickerView === 'skills' && skillPickerLoading"
           :loading-more="skillPickerLoadingMore"
+          :failed="skillPickerFailed"
+          @retry="loadSelectableSkills(true)"
           :has-more="skillPickerHasMore"
           @back="backToComposerCommands"
           :active-index="activeSkillIndex"

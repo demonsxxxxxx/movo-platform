@@ -96,7 +96,7 @@ onBeforeUnmount(clearPreview)
   overflow-wrap: anywhere;
   font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
-:global(html.theme-dark:not(.platform-windows) .preview-pane .text-preview) {
+:global(html.theme-dark .preview-pane .text-preview) {
   background: #111827;
   color: #e2e8f0;
   color-scheme: dark;

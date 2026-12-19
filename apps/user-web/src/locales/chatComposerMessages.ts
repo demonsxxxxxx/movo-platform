@@ -19,6 +19,9 @@ export const chatComposerMessages = {
   'composer.loading': { zh: '加载中...', en: 'Loading...' },
   'composer.noDescription': { zh: '暂无描述', en: 'No description' },
   'composer.noSkills': { zh: '没有找到可用 Skill', en: 'No available skills' },
+  'composer.loadFailed': { zh: 'Skill 列表加载失败', en: 'Could not load skills' },
+  'composer.partialLoad': { zh: '部分选项加载失败', en: 'Some options could not be loaded' },
+  'composer.retry': { zh: '重试', en: 'Retry' },
   'composer.loadMore': { zh: '加载更多', en: 'Load more' },
   'composer.addAttachment': { zh: '添加附件', en: 'Add attachment' },
 } as const

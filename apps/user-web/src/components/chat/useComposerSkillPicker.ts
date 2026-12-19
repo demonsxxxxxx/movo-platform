@@ -22,6 +22,7 @@ export function useComposerSkillPicker(options: Options) {
   const open = ref(false)
   const loading = ref(false)
   const loadingMore = ref(false)
+  const loadFailed = ref(false)
   const scope = ref<Scope>('all')
   const view = ref<'commands' | 'skills'>('commands')
   const keyword = ref('')
@@ -45,6 +46,12 @@ export function useComposerSkillPicker(options: Options) {
   let searchTimer: ReturnType<typeof setTimeout> | null = null
 
   function close() {
+    requestSequence++
+    if (searchTimer) clearTimeout(searchTimer)
+    loading.value = false
+    loadingMore.value = false
+    loadFailed.value = false
+    catalogItems.value = []
     open.value = false
     activeIndex.value = -1
     triggerRange.value = null
@@ -68,13 +75,17 @@ export function useComposerSkillPicker(options: Options) {
     const userId = options.userId()
     if (!userId) return
     if (reset) {
+      if (searchTimer) clearTimeout(searchTimer)
+      catalogItems.value = []
+      activeIndex.value = -1
+      loadFailed.value = false
       cursor.value = ''
       hasMore.value = false
       pluginCursor.value = ''
       pluginHasMore.value = false
       commandCursor.value = ''
       commandHasMore.value = false
-    } else if ((!hasMore.value && !pluginHasMore.value && !commandHasMore.value) || loadingMore.value) return
+    } else if (!combinedHasMore.value || loading.value || loadingMore.value || loadFailed.value) return
 
     const requestId = ++requestSequence
     if (reset) {
@@ -98,6 +109,7 @@ export function useComposerSkillPicker(options: Options) {
         }) : Promise.resolve(null),
       ])
       if (requestId !== requestSequence) return
+      loadFailed.value = [native, plugin, commands].some(result => result.status === 'rejected')
       const nativePage = native.status === 'fulfilled' ? native.value : null
       const pluginPage = plugin.status === 'fulfilled' ? plugin.value : null
       const commandPage = commands.status === 'fulfilled' ? commands.value : null
@@ -113,6 +125,7 @@ export function useComposerSkillPicker(options: Options) {
       else if (activeIndex.value >= items.value.length) activeIndex.value = items.value.findIndex(item => item.available !== false)
     } catch {
       if (requestId !== requestSequence) return
+      loadFailed.value = true
       if (reset) catalogItems.value = []
       hasMore.value = false
       if (reset) activeIndex.value = -1
@@ -125,6 +138,10 @@ export function useComposerSkillPicker(options: Options) {
   }
 
   function scheduleSearch(nextKeyword: string) {
+    requestSequence++
+    catalogItems.value = []
+    loadFailed.value = false
+    loading.value = true
     keyword.value = nextKeyword
     if (searchTimer) clearTimeout(searchTimer)
     searchTimer = setTimeout(() => { void load(true) }, 180)
@@ -152,8 +169,6 @@ export function useComposerSkillPicker(options: Options) {
     if (skill.available === false) return
     if (skill.id === SKILL_MENU_ID) {
       view.value = 'skills'
-      catalogItems.value = []
-      activeIndex.value = -1
       void load(true)
       return
     }
@@ -176,14 +191,9 @@ export function useComposerSkillPicker(options: Options) {
   }
 
   function backToCommands() {
-    requestSequence++
-    if (searchTimer) clearTimeout(searchTimer)
-    loading.value = false
-    loadingMore.value = false
     view.value = 'commands'
-    catalogItems.value = []
-    activeIndex.value = 0
     void load(true)
+    activeIndex.value = 0
   }
   function moveActive(delta: number) {
     const selectable = items.value.map((item, index) => item.available !== false ? index : -1).filter(index => index >= 0)
@@ -223,19 +233,13 @@ export function useComposerSkillPicker(options: Options) {
   }
 
   watch(options.userId, () => {
-    requestSequence += 1
-    if (searchTimer) clearTimeout(searchTimer)
     close()
     selectedSkill.value = null
-    catalogItems.value = []
   })
   watch(options.allowSkills, allowed => {
     if (allowed !== false || options.allowPluginEntries()) return
-    requestSequence += 1
-    if (searchTimer) clearTimeout(searchTimer)
     close()
     selectedSkill.value = null
-    catalogItems.value = []
   })
   onBeforeUnmount(() => {
     requestSequence += 1
@@ -243,7 +247,7 @@ export function useComposerSkillPicker(options: Options) {
   })
 
   return {
-    open, loading, loadingMore, scope, view, backToCommands, hasMore: combinedHasMore, items, activeIndex,
+    open, loading, loadingMore, loadFailed, scope, view, backToCommands, hasMore: combinedHasMore, items, activeIndex,
     selectedSkill, close, openPicker, handleInput, load, setScope, select,
     moveActive, selectActive, onScroll, selectShortcutSkill,
   }

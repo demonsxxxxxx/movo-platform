@@ -1,22 +1,22 @@
-/* Shared desktop and non-Windows web dark styles. */
+/* Shared dark styles for web and desktop. */
 /* The Tool wizard already has dark panels; its fixed light labels do not. */
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .app-shell .tools-page :is(.content-title, .section-title, .editor-card-header, .debug-group-title) {
+html.theme-dark .app-shell .tools-page :is(.content-title, .section-title, .editor-card-header, .debug-group-title) {
   color: #f0f5ff !important;
 }
 
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .app-shell .tools-page :is(.muted, .debug-param-row label, .debug-overview span) {
+html.theme-dark .app-shell .tools-page :is(.muted, .debug-param-row label, .debug-overview span) {
   color: #b5c7de !important;
 }
 
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .app-shell .tools-page :is(.debug-overview, .debug-param-row, .step-panel) {
+html.theme-dark .app-shell .tools-page :is(.debug-overview, .debug-param-row, .step-panel) {
   border-color: #40536f !important;
 }
 
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .app-shell .tools-page .debug-overview {
+html.theme-dark .app-shell .tools-page .debug-overview {
   background: #1c2b42 !important;
 }
 
-html.theme-dark:is(.platform-desktop, :not(.platform-windows)) .app-shell .tools-page :is(.n-input, .n-base-selection) {
+html.theme-dark .app-shell .tools-page :is(.n-input, .n-base-selection) {
   --n-color: #142238 !important;
   --n-color-active: #142238 !important;
   --n-text-color: #edf4ff !important;

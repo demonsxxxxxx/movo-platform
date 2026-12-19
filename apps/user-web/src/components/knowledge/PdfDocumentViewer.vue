@@ -245,35 +245,35 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-viewer{display:flex;height:100%;min-height:0;flex-direction:column;background:#eef1f5}.pdf-toolbar{display:flex;min-height:42px;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid #dfe4eb;background:#fff;color:#4b5565;font-size:12px}.load-hint{color:#98a2b3}.pdf-toolbar button{display:grid;width:30px;height:30px;padding:0;border:0;border-radius:6px;background:transparent;color:#364152;cursor:pointer;font-size:20px;place-items:center}.pdf-toolbar button:hover:not(:disabled){background:#f1f4f8}.pdf-toolbar button:disabled{cursor:not-allowed;opacity:.35}.toolbar-spacer{flex:1}.zoom-value{min-width:38px;text-align:center}.pdf-viewport{position:relative;flex:1;overflow:auto;padding:16px}.pdf-page{position:relative;width:max-content;margin:0 auto 16px}.pdf-page canvas{display:block;background:#fff;box-shadow:0 2px 10px rgba(31,42,68,.12)}.pdf-page>span{position:absolute;right:8px;bottom:8px;padding:2px 7px;border-radius:10px;background:rgba(25,33,48,.65);color:#fff;font-size:11px}.load-more{display:flex;min-height:52px;align-items:center;justify-content:center;color:#7b8798;font-size:12px}.viewer-state{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:12px;background:rgba(247,249,252,.86);color:#667085}.viewer-error{flex-direction:column}.viewer-error button{padding:6px 12px;border:1px solid #d7deea;border-radius:6px;background:#fff;color:#315fce;cursor:pointer}
-:global(html.theme-dark:not(.platform-windows) .pdf-viewer) {
+:global(html.theme-dark .pdf-viewer) {
   background: #111827;
   color-scheme: dark;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-toolbar) {
+:global(html.theme-dark .pdf-toolbar) {
   background: #182235;
   border-color: #334155;
   color: #e2e8f0;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-toolbar button) {
+:global(html.theme-dark .pdf-toolbar button) {
   color: #cbd5e1;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-toolbar button:hover:not(:disabled)) {
+:global(html.theme-dark .pdf-toolbar button:hover:not(:disabled)) {
   background: #253044;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-toolbar button:focus-visible),
-:global(html.theme-dark:not(.platform-windows) .viewer-error button:focus-visible) {
+:global(html.theme-dark .pdf-toolbar button:focus-visible),
+:global(html.theme-dark .viewer-error button:focus-visible) {
   outline: 2px solid #93c5fd;
   outline-offset: 2px;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-viewer .load-hint),
-:global(html.theme-dark:not(.platform-windows) .pdf-viewer .load-more) {
+:global(html.theme-dark .pdf-viewer .load-hint),
+:global(html.theme-dark .pdf-viewer .load-more) {
   color: #a8b7ca;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-viewer .viewer-state) {
+:global(html.theme-dark .pdf-viewer .viewer-state) {
   background: rgba(17, 24, 39, .9);
   color: #cbd5e1;
 }
-:global(html.theme-dark:not(.platform-windows) .pdf-viewer .viewer-error button) {
+:global(html.theme-dark .pdf-viewer .viewer-error button) {
   background: #182235;
   border-color: #334155;
   color: #93c5fd;

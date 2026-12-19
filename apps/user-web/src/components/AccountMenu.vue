@@ -205,21 +205,21 @@ function formatTokenCount(value: number, locale: Locale) {
 </template>
 
 <style scoped>
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button:is(:hover, :focus-visible)) {
+:global(html.theme-dark [data-user-menu] button:is(:hover, :focus-visible)) {
   background-color: #253044 !important;
 }
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button:focus-visible) {
+:global(html.theme-dark [data-user-menu] button:focus-visible) {
   outline: 2px solid #93c5fd;
   outline-offset: 2px;
 }
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button.bg-blue-50:is(:hover, :focus-visible)),
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button[class*="hover:bg-blue-"]:is(:hover, :focus-visible)) {
+:global(html.theme-dark [data-user-menu] button.bg-blue-50:is(:hover, :focus-visible)),
+:global(html.theme-dark [data-user-menu] button[class*="hover:bg-blue-"]:is(:hover, :focus-visible)) {
   background-color: #1e3a5f !important;
 }
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button[class*="hover:bg-red-"]) {
+:global(html.theme-dark [data-user-menu] button[class*="hover:bg-red-"]) {
   color: #fda4af;
 }
-:global(html.theme-dark:not(.platform-windows) [data-user-menu] button[class*="hover:bg-red-"]:is(:hover, :focus-visible)) {
+:global(html.theme-dark [data-user-menu] button[class*="hover:bg-red-"]:is(:hover, :focus-visible)) {
   background-color: #462b39 !important;
 }
 </style>
