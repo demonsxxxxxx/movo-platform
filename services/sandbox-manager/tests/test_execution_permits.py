@@ -157,3 +157,40 @@ def test_failed_plugin_cleanup_keeps_budget_until_owner_is_stopped(tmp_path, mon
     p.expire(on_expire=runtimes.recover_interrupted_owner)
     assert p.scheduler.status()['running'] == 0
     assert residents.status()['resident_containers'] == 0
+
+
+@pytest.mark.parametrize('guarded', [True, False])
+def test_plugin_cold_starts_wait_for_host_release_without_blocking_warm_work(tmp_path, monkeypatch, guarded):
+    from app.plugin_runtimes import PluginRuntimes
+    from test_task_scheduling import Engine, setup
+
+    setup(tmp_path, monkeypatch, 6)
+    monkeypatch.setenv('MOVO_SANDBOX_RUNTIME_IMAGE', 'test:1')
+    permits = pool(tmp_path, 6)
+    runtimes = PluginRuntimes(Engine(), scheduler=permits.scheduler, permits=permits)
+    created = []
+
+    def create(key, personal_space_key, lease_id):
+        created.append(key)
+        return {'lease_id': lease_id}
+
+    monkeypatch.setattr(runtimes, '_create', create)
+    leases = [runtimes.create(f'user-{n}', startup_guard=True) for n in range(3)]
+    with ThreadPoolExecutor() as threads:
+        fourth = threads.submit(runtimes.create, 'fourth', startup_guard=guarded)
+        try:
+            wait_for(lambda: permits.scheduler.status()['pending'] == 1 or fourth.done())
+            assert not fourth.done()
+            with permits.scheduler.slot('warm-tool', timeout=0.1):
+                assert permits.scheduler.status()['running'] == 4
+                assert len(created) == 3
+        finally:
+            first = leases.pop(0)
+            permits.release(first['startup_token'], first['lease_id'])
+        result = fourth.result(1)
+        assert created[-1] == 'fourth'
+        if guarded:
+            leases.append(result)
+    for lease in leases:
+        permits.release(lease['startup_token'], lease['lease_id'])
+    assert permits.scheduler.status()['running'] == 0

@@ -2,6 +2,10 @@
 
 Reading conversation history does not request a runtime or a container. A new turn resolves the current model, tools and skills. A compatible running environment is reused. A profile change creates a successor session from completed native events while retaining the conversation ID. Runtime retirement keeps durable storage.
 
+## Plugin cold starts
+
+Each manager admits up to three concurrent plugin cold starts within the existing execution budget. A lower total capacity still applies. The Runtime Host holds its startup permit until registration or cleanup. Further starts use the existing queue and timeout. A queued cold start does not block eligible warm work. This limit is independent of the spare task container pool.
+
 ## Idle policy
 
 The sandbox settings page controls the resident container idle period. The default is 900 seconds. Zero disables both idle and pressure-based retirement of managed runtimes. At capacity, the host can retire a confirmed idle runtime after 60 seconds. Read-only polling and event listeners do not reset the timer. Active turns, jobs, pending questions, approvals and compaction block retirement. A failed probe leaves the runtime in place.

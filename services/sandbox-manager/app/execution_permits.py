@@ -16,7 +16,8 @@ class ExecutionPermits:
         self._pending = {}
         self._cancelled = {}
 
-    def acquire(self, owner: str, key: str, parent: str = '', *, ready=None, reserve=None) -> dict:
+    def acquire(self, owner: str, key: str, parent: str = '', *,
+                ready=None, reserve=None, plugin_start: bool = False) -> dict:
         identity = (owner, key)
         with self._lock:
             if identity in self._pending or any(entry['owner'] == owner and entry['key'] == f'native:{owner}:{key}' for entry in self._entries.values()):
@@ -27,7 +28,10 @@ class ExecutionPermits:
             self._pending[identity] = cancel
         try:
             parent_key = self.parent_key(parent, owner) if parent else None
-            context = self.scheduler.slot(f'native:{owner}:{key}', parent=parent_key, cancelled=cancel, ready=ready, reserve=reserve)
+            context = self.scheduler.slot(
+                f'native:{owner}:{key}', parent=parent_key, cancelled=cancel,
+                ready=ready, reserve=reserve, plugin_start=plugin_start,
+            )
             context.__enter__()
             token = token_hex(32)
             with self._lock:
